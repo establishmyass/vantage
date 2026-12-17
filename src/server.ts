@@ -11,9 +11,11 @@ import { MODES, type Permissions } from './permissions.ts';
 import { PERSONAS, persona } from './persona.ts';
 import type { PluginHost } from './plugins.ts';
 import type { McpPlugin } from './plugins/mcp.ts';
+import { CHANNELS, type Channel, type Channels, type Notifier } from './notify.ts';
 import { forgetMemory, listMemories } from './plugins/memory.ts';
 import { cancelJob, listJobs } from './plugins/schedule.ts';
 import { PRESETS, type Models } from './providers/index.ts';
+import { Throttle, TwoFactor } from './security.ts';
 import type { Store } from './store.ts';
 import type { Tasks } from './tasks.ts';
 import type { AgentEvent, Protocol } from './types.ts';
@@ -99,14 +101,54 @@ function limit(body: Record<string, unknown>, key: string): string | undefined {
   return String(value);
 }
 
+/** Checks a channel's settings. A secret left empty keeps the one saved before. */
+function alertConfig(channel: Channel, body: Record<string, unknown>, saved: Channels[Channel]): Channels[Channel] {
+  const kept = (key: string) => optionalText(body, key) ?? (saved as Record<string, string> | undefined)?.[key] ?? '';
+  const pattern = (key: string, check: RegExp, problem: string) => {
+    const value = text(body, key);
+    if (!check.test(value)) throw new HttpError(400, problem);
+    return value;
+  };
+  if (channel === 'webhook') {
+    const url = kept('url');
+    if (!/^https?:$/.test(URL.parse(url)?.protocol ?? '')) throw new HttpError(400, 'The address must start with https:// or http://.');
+    return { url };
+  }
+  if (channel === 'sms') {
+    const phone = /^\+[1-9]\d{6,14}$/;
+    const token = kept('token');
+    if (!token) throw new HttpError(400, '"token" is required.');
+    return {
+      sid: pattern('sid', /^AC[0-9a-f]{32}$/i, 'The Account SID starts with AC and has 32 more letters and digits.'),
+      token,
+      from: pattern('from', phone, 'Write the numbers with a + and the country code, such as +15551234567.'),
+      to: pattern('to', phone, 'Write the numbers with a + and the country code, such as +15551234567.'),
+    };
+  }
+  const port = Number(body.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new HttpError(400, 'The port is a number such as 465 or 587.');
+  const email = /^[^\s@]+@[^\s@]+$/;
+  return {
+    host: text(body, 'host'), port, user: typeof body.user === 'string' ? body.user.trim() : '', password: kept('password'),
+    from: pattern('from', email, 'The sender is an email address.'), to: pattern('to', email, 'The recipient is an email address.'),
+  };
+}
+
 export type Services = {
   config: Config; store: Store; models: Models; agent: Agent; agents: Agents;
-  permissions: Permissions; tasks: Tasks; plugins: PluginHost; mcp: McpPlugin;
+  permissions: Permissions; tasks: Tasks; plugins: PluginHost; mcp: McpPlugin; notifier: Notifier;
 };
 type Route = (context: { params: string[]; body: Record<string, unknown>; request: IncomingMessage }) => unknown;
 
-export function createHttpServer({ config, store, models, agent, agents, permissions, tasks, plugins, mcp }: Services): Server {
+export function createHttpServer({ config, store, models, agent, agents, permissions, tasks, plugins, mcp, notifier }: Services): Server {
   const accessHash = sha256(config.accessToken);
+  // A new access token signs every browser out. The token is 256 random bits, so its hash gives nothing away.
+  if (store.setting('access_token_hash') !== accessHash.toString('hex')) {
+    store.db.exec('DELETE FROM logins');
+    store.setSetting('access_token_hash', accessHash.toString('hex'));
+  }
+  const twoFactor = new TwoFactor(store);
+  const throttle = new Throttle();
   const streams = new Set<ServerResponse>();
 
   const loginHash = (request: IncomingMessage): string | undefined => {
@@ -156,6 +198,8 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       lastConnectionId: store.setting('last_connection'),
       lastModel: store.setting('last_model'),
       auto: store.setting('auto_model') !== 'off',
+      recoveryCodes: twoFactor.recoveryLeft(),
+      alerts: notifier.view(),
     },
   });
 
@@ -265,6 +309,18 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       if (typeof body.reviewMemory === 'boolean') store.setSetting('review_memory', body.reviewMemory ? 'on' : 'off');
       if (timezone) store.setSetting('timezone', oneOf(timezone, [...Intl.supportedValuesOf('timeZone'), 'UTC'], 'timezone'));
     }],
+    ['PUT', /^\/api\/alerts\/(\w+)$/, ({ params: [name], body }) => {
+      const channel = oneOf(name!, CHANNELS, 'channel');
+      notifier.save(channel, body.off === true ? null : alertConfig(channel, body, notifier.channels()[channel]));
+      return notifier.view();
+    }],
+    ['POST', /^\/api\/alerts\/(\w+)\/test$/, async ({ params: [name] }) => {
+      try {
+        await notifier.test(oneOf(name!, CHANNELS, 'channel'));
+      } catch (error) {
+        throw new HttpError(400, `It did not arrive: ${errorText(error)}`);
+      }
+    }],
     ['GET', /^\/api\/plugins$/, () => ({ plugins: plugins.info(), servers: mcp.status(), mcp: mcp.config() })],
     ['PUT', /^\/api\/mcp$/, async ({ body }) => {
       try {
@@ -342,9 +398,24 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       return void response.end();
     }
     if (request.method === 'POST' && url.pathname === '/api/login') {
-      // The token is 256 random bits, so guessing is hopeless and needs no rate limit.
-      const given = sha256(text(await readJson(request), 'token'));
-      if (!timingSafeEqual(given, accessHash)) throw new HttpError(401, 'That access token is not right.');
+      // Caddy sets this header afresh, dropping any the client sent, and nothing else can reach this port.
+      const address = String(request.headers['x-forwarded-for'] ?? request.socket.remoteAddress).split(',').at(-1)!.trim();
+      const wait = Math.max(throttle.wait(address), throttle.wait('token'));
+      if (wait) throw new HttpError(429, `Too many tries. Try again in ${Math.ceil(wait / 60_000)} min.`);
+      const body = await readJson(request);
+      if (!twoFactor.enabled) throw new HttpError(403, 'Two-step sign-in is not set up yet. On the server, run: as-vantage podman exec -it vantage node src/setup.ts --credentials');
+      const tokenRight = timingSafeEqual(sha256(text(body, 'token')), accessHash);
+      if (!tokenRight || !twoFactor.verify(text(body, 'code'))) {
+        throttle.fail(address);
+        if (tokenRight) {
+          // Whoever this is has the token. Slow everyone down, and tell the owner.
+          throttle.fail('token');
+          notifier.alert({ kind: 'security', title: 'Someone used your access token with a wrong code.', text: `From ${address}. If it was not you, make a new access token, as the README says under "A new access token".` });
+        }
+        throw new HttpError(401, 'The access token or the code is not right.');
+      }
+      throttle.succeed(address);
+      throttle.succeed('token');
       const value = randomBytes(32).toString('base64url');
       store.db.prepare('DELETE FROM logins WHERE expires_at < ?').run(Date.now());
       store.db.prepare('INSERT INTO logins VALUES (?, ?)').run(sha256(value).toString('hex'), Date.now() + LOGIN_DAYS * 86_400_000);

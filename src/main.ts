@@ -10,6 +10,7 @@ import { PluginHost } from './plugins.ts';
 import { control } from './plugins/control.ts';
 import { delegate } from './plugins/delegate.ts';
 import { McpPlugin } from './plugins/mcp.ts';
+import { Notifier } from './notify.ts';
 import { memory } from './plugins/memory.ts';
 import { schedule } from './plugins/schedule.ts';
 import { shell } from './plugins/shell.ts';
@@ -41,7 +42,20 @@ for (const plugin of [control, memory, schedule, shell, delegate(plugins), mcp])
 await plugins.loadInstalled(join(import.meta.dirname, '../extensions'), services);
 await plugins.loadInstalled(join(config.dataDir, 'plugins'), services);
 
-const server = createHttpServer({ config, store, models, agent, agents, permissions, tasks, plugins, mcp });
+const notifier = new Notifier(store, config.origin);
+permissions.events.on('asked', ({ source, kind, title, detail, sessionId }) =>
+  notifier.alert({ kind: 'waiting', title: `${source} ${kind === 'question' ? 'asks' : 'wants to use'}: ${title}`, text: detail, sessionId }));
+agent.events.on('session', (sessionId, event) => {
+  if (event.type === 'message' && event.message.message.role === 'notice') {
+    const { kind, text } = event.message.message;
+    if (kind === 'error') notifier.alert({ kind: 'error', title: 'A chat stopped with an error.', text, sessionId });
+    if (kind === 'refusal') notifier.alert({ kind: 'blocked', title: 'The model would not go on.', text, sessionId });
+  }
+  // Short waits for a model are routine. Say something once it is out for a while.
+  if (event.type === 'status' && event.until && event.until - Date.now() >= 60_000) notifier.alert({ kind: 'blocked', title: 'Waiting for the model to come back.', text: event.text, sessionId });
+});
+
+const server = createHttpServer({ config, store, models, agent, agents, permissions, tasks, plugins, mcp, notifier });
 server.listen(config.port, config.host, () => {
   log('info', 'ready', { host: config.host, port: config.port });
   agent.resume();

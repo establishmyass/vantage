@@ -23,6 +23,9 @@
       <input type="text" name="username" value="vantage" autocomplete="username" hidden>
       <label for="token">Access token</label>
       <input id="token" name="token" type="password" autocomplete="current-password" required>
+      <label for="code" id="code-label">Code from your authenticator app</label>
+      <input id="code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="24" placeholder="123456" required>
+      <button id="use-recovery" type="button" class="text-button">Use a recovery code</button>
       <button class="primary">Sign in</button>
       <p class="error" role="alert"></p>
     </form>

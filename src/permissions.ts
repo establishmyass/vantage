@@ -64,7 +64,7 @@ const COLUMNS = 'id, session_id AS sessionId, source, kind, title, detail, optio
 const PASSING = 'passing:';
 
 export class Permissions {
-  readonly events = new EventEmitter<{ changed: [] }>().setMaxListeners(0);
+  readonly events = new EventEmitter<{ changed: []; asked: [Approval] }>().setMaxListeners(0);
   reviewer: Reviewer | undefined;
   #store: Store;
   #waiting = new Map<string, (answer: string) => void>();
@@ -153,6 +153,8 @@ export class Permissions {
     if (!known) {
       this.#store.db.prepare('INSERT INTO approvals (id, session_id, source, kind, title, detail, options, reason, scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(id, sessionId, request.source, request.kind, request.title, request.detail, JSON.stringify(request.options), request.reason, request.scope, Date.now());
+      const { source, kind, title, detail, options, reason } = request;
+      this.events.emit('asked', { id, sessionId, source, kind, title, detail, options, reason, createdAt: Date.now() });
     }
     const { promise, resolve, reject } = Promise.withResolvers<string>();
     const abort = () => reject(signal.reason);

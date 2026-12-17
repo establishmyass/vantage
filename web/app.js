@@ -106,13 +106,21 @@ function showLogin() {
   $('token').focus();
 }
 
+$('use-recovery').onclick = () => {
+  Object.assign($('code'), { inputMode: 'text', placeholder: 'xxxx-xxxx-xxxx-xxxx', value: '' });
+  $('code-label').textContent = 'Recovery code';
+  $('use-recovery').hidden = true;
+  $('code').focus();
+};
+
 $('login-form').onsubmit = async (event) => {
   event.preventDefault();
   const error = event.target.querySelector('.error');
   error.textContent = '';
   try {
-    await api('POST', '/login', { token: $('token').value });
+    await api('POST', '/login', { token: $('token').value, code: $('code').value });
     $('token').value = '';
+    $('code').value = '';
     await start();
   } catch (failure) {
     error.textContent = failure.message;
@@ -586,6 +594,7 @@ const TABS = {
   models: ['Models', modelsPane],
   permissions: ['Permissions', permissionsPane],
   behaviour: ['Behaviour', behaviourPane],
+  alerts: ['Alerts', alertsPane],
   memory: ['Memory', memoryPane],
   scheduled: ['Scheduled', scheduledPane],
   plugins: ['Plugins', pluginsPane],
@@ -821,11 +830,80 @@ async function behaviourPane() {
   ];
 }
 
+const CHANNELS = {
+  email: ['Email', 'Through any mail server, such as your email provider’s. Port 465 is encrypted from the start, 587 switches to it.', [
+    ['host', 'Mail server', 'smtp.example.com'], ['port', 'Port', '465', 'number'], ['user', 'User name', 'Often the email address'],
+    ['password', 'Password', 'An app password, if the provider has them', 'password'], ['from', 'From', 'vantage@example.com', 'email'], ['to', 'To', 'you@example.com', 'email'],
+  ]],
+  webhook: ['Webhook', 'A POST with JSON to any address. Slack and Discord show it as a message as it is, and ntfy or Pushover can turn it into a push notification.', [
+    ['url', 'Address', 'https://hooks.slack.com/services/…', 'url'],
+  ]],
+  sms: ['Text message', 'Through Twilio, which charges per message. Use numbers with a + and the country code.', [
+    ['sid', 'Account SID', 'AC…'], ['token', 'Auth token', '', 'password'], ['from', 'From', '+15551234567', 'tel'], ['to', 'To', '+15557654321', 'tel'],
+  ]],
+};
+/** Never sent back from the server: left empty, the saved one stays. */
+const SECRET_FIELDS = new Set(['password', 'url', 'token']);
+const OPTIONAL_FIELDS = new Set(['user', 'password']);
+/** What to say under a channel once the pane has been drawn again after a change. */
+let alertNote;
+
+async function alertsPane() {
+  const saved = state.settings.alerts;
+  const channel = ([id, [name, about, fields]]) => {
+    const on = !!saved[id];
+    const error = el('p', { className: 'error', role: 'alert' });
+    const note = el('p', { role: 'status' });
+    const inputs = fields.map(([key, label, placeholder, type = 'text']) => {
+      const secret = SECRET_FIELDS.has(key);
+      return field(label, el('input', {
+        name: key, type, autocomplete: 'off', spellcheck: false,
+        placeholder: secret && on ? `${key === 'url' ? saved[id].url : 'Saved'}. Leave empty to keep it.` : placeholder,
+        value: secret ? '' : saved[id]?.[key] ?? '', required: !OPTIONAL_FIELDS.has(key) && !(secret && on),
+      }));
+    });
+    const save = el('button', { className: 'primary', textContent: on ? 'Save' : 'Turn on' });
+    const test = el('button', { type: 'button', className: 'secondary', textContent: 'Send a test' });
+    const off = el('button', { type: 'button', className: 'text-button danger', textContent: 'Turn off' });
+    if (alertNote?.id === id) note.textContent = alertNote.text;
+    const form = el('form', {}, el('p', { textContent: about }),
+      ...(id === 'email' ? [0, 2, 4].map((start) => el('div', { className: 'pair' }, ...inputs.slice(start, start + 2))) : inputs),
+      el('div', { className: 'actions' }, save, ...(on ? [test, off] : [])), note, error);
+    const reopen = (text) => {
+      alertNote = text && { id, text };
+      openSettings('alerts');
+    };
+    form.onsubmit = working(save, error, async () => {
+      const body = Object.fromEntries([...new FormData(form)].filter(([key, value]) => value !== '' || !SECRET_FIELDS.has(key)));
+      state.settings.alerts = await api('PUT', `/alerts/${id}`, body);
+      reopen('Saved. Send a test to make sure it arrives.');
+    });
+    test.onclick = working(test, error, async () => {
+      note.textContent = '';
+      await api('POST', `/alerts/${id}/test`);
+      note.textContent = 'Sent. It should arrive within a minute.';
+    });
+    off.onclick = working(off, error, async () => {
+      state.settings.alerts = await api('PUT', `/alerts/${id}`, { off: true });
+      reopen();
+    });
+    return el('details', { className: 'channel', open: on || alertNote?.id === id },
+      el('summary', {}, icon('chevron'), name, el('span', { className: `badge${on ? ' on' : ''}`, textContent: on ? 'On' : 'Off' })), form);
+  };
+  const nodes = [
+    el('p', { textContent: 'When the bot waits for your answer, hits an error or gets stuck, it tells you here too, so you hear of it with the app closed. One message per chat and kind every two minutes at most.' }),
+    ...Object.entries(CHANNELS).map(channel),
+  ];
+  alertNote = undefined;
+  return nodes;
+}
+
 async function accountPane() {
   const theme = localStorage.getItem('theme') ?? 'system';
   const themes = el('div', { className: 'segmented', role: 'radiogroup', 'aria-label': 'Appearance' },
     ...[['system', 'Automatic'], ['dark', 'Dark'], ['light', 'Light']].map(([value, label]) =>
       el('label', {}, el('input', { type: 'radio', name: 'theme', value, checked: theme === value, onchange: () => setTheme(value) }), label)));
+  const left = state.settings.recoveryCodes;
   const error = el('p', { className: 'error', role: 'alert' });
   const signOut = el('button', { className: 'secondary', textContent: 'Sign out' });
   signOut.onclick = working(signOut, error, async () => {
@@ -834,6 +912,9 @@ async function accountPane() {
   });
   return [
     el('section', { className: 'group' }, el('h3', { textContent: 'Appearance' }), themes, el('p', { textContent: 'Automatic follows this device.' })),
+    el('section', { className: 'group' }, el('h3', { textContent: 'Two-step sign-in' }),
+      el('p', { textContent: `On. Signing in takes the access token and a code from your authenticator app. ${left} of 10 recovery codes left${left < 3 ? ', so make new ones soon' : ''}.` }),
+      el('p', {}, 'For a new or lost phone, or new recovery codes, run this on the server: ', el('code', { textContent: 'as-vantage podman exec -it vantage node src/setup.ts --new-2fa' }))),
     el('section', { className: 'group' }, el('h3', { textContent: 'This browser' }), el('p', { textContent: 'Stays signed in for 30 days.' }), el('div', { className: 'actions' }, signOut), error),
   ];
 }

@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { stepAt, totp, TwoFactor } from '../src/security.ts';
+import { Store } from '../src/store.ts';
 import { Vault } from '../src/vault.ts';
-import { API_KEY, fakeModel, MASTER_KEY, openStore, tempDir } from './support.ts';
+import { API_KEY, fakeModel, MASTER_KEY, openStore, readBody, tempDir } from './support.ts';
 
 const TOKEN = 'access-token-that-is-long-enough-000000';
 
@@ -23,8 +27,19 @@ test('secrets are encrypted at rest and cannot be swapped between rows', () => {
   store.db.close();
 });
 
+/** Sets up two-step sign-in, the way `setup.ts` does while the program runs. */
+function enroll(dataDir: string) {
+  mkdirSync(join(dataDir, 'private'), { recursive: true });
+  const store = new Store(join(dataDir, 'private/vantage.db'), new Vault(MASTER_KEY));
+  const enrollment = new TwoFactor(store).enroll('test');
+  store.db.close();
+  let used = 0;
+  // Each code works once, so every sign-in takes the next one.
+  return { ...enrollment, code: () => totp(enrollment.secret, stepAt(Date.now()) + used++) };
+}
+
 /** Runs the real program, the way the container does. */
-async function boot(dataDir: string, port: number) {
+async function boot(dataDir: string, port: number, code: () => string = () => '') {
   const child = spawn(process.execPath, [join(import.meta.dirname, '../src/main.ts')], {
     env: { PATH: process.env.PATH, VANTAGE_DATA: dataDir, VANTAGE_PORT: String(port), VANTAGE_ACCESS_TOKEN: TOKEN, VANTAGE_MASTER_KEY: MASTER_KEY },
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -48,7 +63,7 @@ async function boot(dataDir: string, port: number) {
     call,
     logs: () => output,
     login: async () => {
-      const { headers } = await call('POST', '/api/login', { token: TOKEN });
+      const { headers } = await call('POST', '/api/login', { token: TOKEN, code: code() });
       cookie = headers.get('set-cookie')!.split(';')[0]!;
       return headers.get('set-cookie')!;
     },
@@ -77,7 +92,8 @@ test('the whole program: sign-in, chat over the event stream, kill, restart, res
   const dataDir = tempDir();
   const port = 18_787;
   const model = await fakeModel('chat', [{ text: 'Hello from the model.' }, { text: 'Thinking about', hang: true }, { text: 'Back again.' }]);
-  let app = await boot(dataDir, port);
+  const { code } = enroll(dataDir);
+  let app = await boot(dataDir, port, code);
 
   assert.equal((await app.call('GET', '/healthz')).status, 200);
   const page = await app.call('GET', '/');
@@ -113,7 +129,7 @@ test('the whole program: sign-in, chat over the event stream, kill, restart, res
   assert.match(late, /"partial":\{"text":"Thinking about"/, 'a page opened mid-reply catches up');
 
   await app.stop('SIGKILL');
-  app = await boot(dataDir, port);
+  app = await boot(dataDir, port, code);
   await app.login();
   assert.match(await app.events(session.id, (text) => text.includes('Back again.')), /Back again\./);
   for (const secret of [API_KEY, TOKEN, MASTER_KEY, 'Back again']) assert.ok(!app.logs().includes(secret), 'logs hold no secrets or messages');
@@ -121,6 +137,65 @@ test('the whole program: sign-in, chat over the event stream, kill, restart, res
   await app.call('POST', '/api/logout');
   assert.equal((await app.call('GET', '/api/state')).status, 401);
   assert.equal(await app.stop('SIGTERM'), 0);
+  model.close();
+});
+
+test('signing in takes the token and a code, guessing slows down, and alerts go out', { timeout: 60_000 }, async () => {
+  const dataDir = tempDir();
+  const alerts: any[] = [];
+  const receiver = createServer(async (request, response) => { alerts.push(JSON.parse(await readBody(request))); response.end(); }).listen(0);
+  const arrived = async (kind: string) => {
+    for (let tries = 0; !alerts.some((alert) => alert.kind === kind); tries++) {
+      assert.ok(tries < 100, `no ${kind} alert`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return alerts.find((alert) => alert.kind === kind);
+  };
+  const model = await fakeModel('chat', [
+    { calls: [{ name: 'ask_user', input: { question: 'Buy the domain?', details: '', options: ['Yes', 'No'] } }] },
+    { status: 400 },
+  ]);
+  const app = await boot(dataDir, 18_788);
+  const from = (address: string, token: string, code: string) => app.call('POST', '/api/login', { token, code }, { 'x-forwarded-for': address });
+
+  assert.equal((await from('203.0.113.1', TOKEN, '000000')).status, 403, 'nobody gets in before two-step sign-in is set up');
+  const { code, recovery } = enroll(dataDir);
+  for (let i = 0; i < 5; i++) assert.equal((await from('203.0.113.1', `${TOKEN}x`, '000000')).status, 401);
+  assert.equal((await from('203.0.113.1', TOKEN, '000000')).status, 429, 'an address that keeps guessing waits, even with the right answer');
+  const signedIn = await from('203.0.113.2', TOKEN, code());
+  assert.equal(signedIn.status, 200, 'other addresses are not held up');
+  const cookie = { cookie: signedIn.headers.get('set-cookie')!.split(';')[0]! };
+
+  const url = `http://127.0.0.1:${(receiver.address() as AddressInfo).port}/hook/secret-path`;
+  assert.equal((await app.call('PUT', '/api/alerts/webhook', { url }, cookie)).status, 200);
+  const { settings } = (await app.call('GET', '/api/state', undefined, cookie)).body;
+  assert.equal(settings.alerts.webhook.url, `${new URL(url).origin}/…`, 'the path, which often holds a key, stays on the server');
+  assert.equal(settings.recoveryCodes, 10);
+  assert.equal((await app.call('POST', '/api/alerts/webhook/test', {}, cookie)).status, 200);
+  assert.equal((await arrived('waiting')).title, 'Test');
+  alerts.length = 0;
+
+  assert.equal((await from('203.0.113.3', TOKEN, recovery[0]!)).status, 200, 'a recovery code stands in for the app');
+  assert.equal((await from('203.0.113.3', TOKEN, recovery[0]!)).status, 401, 'once');
+  assert.match((await arrived('security')).text, /203\.0\.113\.3/);
+  for (let i = 4; i < 8; i++) assert.equal((await from(`203.0.113.${i}`, TOKEN, '123456')).status, 401);
+  assert.equal((await from('203.0.113.9', TOKEN, '000000')).status, 429, 'with the token but not the code, every address waits');
+
+  const { connection } = (await app.call('POST', '/api/connections', { baseUrl: model.url, protocol: 'chat', key: API_KEY }, cookie)).body;
+  const chat = async () => {
+    const session = (await app.call('POST', '/api/sessions', { connectionId: connection.id, model: 'test-model' }, cookie)).body;
+    await app.call('POST', `/api/sessions/${session.id}/messages`, { text: 'Go' }, cookie);
+    return session.id;
+  };
+  const asking = await chat();
+  const waiting = await arrived('waiting');
+  assert.match(waiting.title, /asks: Buy the domain\?/);
+  assert.equal(waiting.sessionId, asking);
+  await chat();
+  assert.match((await arrived('error')).message, /scripted 400/);
+
+  assert.equal(await app.stop('SIGTERM'), 0);
+  receiver.close();
   model.close();
 });
 

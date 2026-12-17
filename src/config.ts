@@ -15,12 +15,15 @@ export type Config = {
   port: number;
   accessToken: string;
   masterKey: string;
+  /** Where the browser reaches us, such as https://example.com. Empty when unknown. */
+  origin: string;
   /** True when the browser reaches us over HTTPS, so cookies can be marked Secure. */
   secureCookies: boolean;
 };
 
 export function loadConfig(): Config {
   const dataDir = resolve(process.env.VANTAGE_DATA ?? 'data');
+  const origin = process.env.VANTAGE_ORIGIN ?? '';
   mkdirSync(dataDir, { recursive: true });
   return {
     dataDir,
@@ -28,6 +31,7 @@ export function loadConfig(): Config {
     port: Number(process.env.VANTAGE_PORT ?? 8787),
     accessToken: secret('VANTAGE_ACCESS_TOKEN'),
     masterKey: secret('VANTAGE_MASTER_KEY'),
-    secureCookies: (process.env.VANTAGE_ORIGIN ?? '').startsWith('https://'),
+    origin,
+    secureCookies: origin.startsWith('https://'),
   };
 }

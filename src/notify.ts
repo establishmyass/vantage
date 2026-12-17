@@ -1,0 +1,115 @@
+import { createTransport } from 'nodemailer';
+import { errorText, log } from './log.ts';
+import type { Store } from './store.ts';
+
+// Tells the user, wherever they are, when the bot needs them: a question or approval, an error, or a stop.
+
+export type Alert = { kind: 'waiting' | 'error' | 'blocked' | 'security'; title: string; text: string; sessionId?: string };
+
+export type Channels = {
+  email?: { host: string; port: number; user: string; password: string; from: string; to: string };
+  /** Gets JSON. `text` and `content` carry the message, which is what Slack and Discord read. */
+  webhook?: { url: string };
+  /** Through Twilio. */
+  sms?: { sid: string; token: string; from: string; to: string };
+};
+export type Channel = keyof Channels;
+export const CHANNELS: Channel[] = ['email', 'webhook', 'sms'];
+
+const HEADINGS: Record<Alert['kind'], string> = {
+  waiting: 'Waiting for you', error: 'Something went wrong', blocked: 'Stuck', security: 'Sign-in attempt',
+};
+/** The same alert for the same chat at most this often, so a burst of questions sends one message. */
+const QUIET_MS = 2 * 60_000;
+const TIMEOUT_MS = 15_000;
+
+export class Notifier {
+  #store: Store;
+  #origin: string;
+  #sent = new Map<string, number>();
+
+  constructor(store: Store, origin: string) {
+    this.#store = store;
+    this.#origin = origin;
+  }
+
+  /** Stored sealed, passwords and all, so one setting holds everything. */
+  channels(): Channels {
+    return JSON.parse(this.#store.secret('alerts') ?? '{}') as Channels;
+  }
+
+  /** What the web app may see. Passwords, tokens and the webhook's path never leave the server. */
+  view() {
+    const { email, webhook, sms } = this.channels();
+    return {
+      email: email && { host: email.host, port: email.port, user: email.user, from: email.from, to: email.to },
+      webhook: webhook && { url: `${new URL(webhook.url).origin}/…` },
+      sms: sms && { sid: sms.sid, from: sms.from, to: sms.to },
+    };
+  }
+
+  /** Saves a channel, or turns it off with null. Secret fields left empty keep the saved value. */
+  save<C extends Channel>(channel: C, config: Channels[C] | null): void {
+    const channels = this.channels();
+    if (config) channels[channel] = config;
+    else delete channels[channel];
+    this.#store.setSecret('alerts', JSON.stringify(channels));
+  }
+
+  async test(channel: Channel): Promise<void> {
+    await this.#send(channel, { kind: 'waiting', title: 'Test', text: 'Alerts from Vantage reach you here.' });
+  }
+
+  /** Sends to every channel that is set up. Never throws: an alert that cannot go out is logged. */
+  alert(alert: Alert): void {
+    const key = `${alert.kind}:${alert.sessionId ?? ''}`;
+    const now = Date.now();
+    if (now - (this.#sent.get(key) ?? 0) < QUIET_MS) return;
+    const channels = Object.keys(this.channels()) as Channel[];
+    if (!channels.length) return;
+    this.#sent.set(key, now);
+    for (const channel of channels) {
+      this.#send(channel, alert).catch((error) => log('warn', 'alert.failed', { channel, error: errorText(error) }));
+    }
+  }
+
+  async #send(channel: Channel, alert: Alert): Promise<void> {
+    const config = this.channels()[channel];
+    if (!config) throw new Error('This channel is not set up.');
+    const subject = `Vantage: ${HEADINGS[alert.kind]}`;
+    const link = alert.sessionId && this.#origin ? `${this.#origin}/#/c/${alert.sessionId}` : this.#origin;
+    const body = [alert.title, alert.text.slice(0, 1500), link].filter(Boolean).join('\n\n');
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
+    if (channel === 'email') {
+      const email = config as NonNullable<Channels['email']>;
+      await createTransport({
+        host: email.host, port: email.port, secure: email.port === 465,
+        auth: email.user ? { user: email.user, pass: email.password } : undefined,
+        connectionTimeout: TIMEOUT_MS, greetingTimeout: TIMEOUT_MS, socketTimeout: TIMEOUT_MS,
+      }).sendMail({ from: email.from, to: email.to, subject, text: body });
+    } else if (channel === 'webhook') {
+      const { url } = config as NonNullable<Channels['webhook']>;
+      const text = `${subject}\n${body}`;
+      await check(await fetch(url, {
+        method: 'POST', signal, headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ kind: alert.kind, title: alert.title, message: alert.text, sessionId: alert.sessionId, url: link, text, content: text.slice(0, 2000) }),
+      }));
+    } else {
+      const sms = config as NonNullable<Channels['sms']>;
+      // One SMS segment holds 160 characters, so keep it to a couple of them.
+      const text = `${subject}: ${alert.title}`.slice(0, 250) + (link ? `\n${link}` : '');
+      await check(await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sms.sid}/Messages.json`, {
+        method: 'POST', signal,
+        headers: { authorization: `Basic ${Buffer.from(`${sms.sid}:${sms.token}`).toString('base64')}` },
+        body: new URLSearchParams({ To: sms.to, From: sms.from, Body: text }),
+      }));
+    }
+  }
+}
+
+async function check(response: Response): Promise<void> {
+  if (response.ok) return;
+  const detail = await response.text().catch(() => '');
+  const message = (() => { try { return (JSON.parse(detail) as { message?: string }).message; } catch { return undefined; } })();
+  throw new Error(`The server answered ${response.status}${message ? `: ${message}` : ''}.`);
+}
