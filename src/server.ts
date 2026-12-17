@@ -50,7 +50,7 @@ const require = createRequire(import.meta.url);
 /** Every file the browser may load. Anything not listed does not exist. */
 const FILES: Record<string, string> = {
   '/': join(WEB, 'index.html'),
-  ...Object.fromEntries(['app.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'].map((name) => [`/${name}`, join(WEB, name)])),
+  ...Object.fromEntries(['app.js', 'theme.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'].map((name) => [`/${name}`, join(WEB, name)])),
   '/vendor/marked.js': join(dirname(require.resolve('marked')), 'marked.esm.js'),
   '/vendor/purify.js': join(dirname(require.resolve('dompurify')), 'purify.es.mjs'),
 };

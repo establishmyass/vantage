@@ -119,6 +119,23 @@ $('login-form').onsubmit = async (event) => {
   }
 };
 
+// Themes
+
+/** The browser's own bars take the page's colour. */
+const tint = () => { document.querySelector('meta[name=theme-color]').content = getComputedStyle(document.body).backgroundColor; };
+tint();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', tint);
+function setTheme(theme) {
+  if (theme === 'system') {
+    localStorage.removeItem('theme');
+    delete document.documentElement.dataset.theme;
+  } else {
+    localStorage.setItem('theme', theme);
+    document.documentElement.dataset.theme = theme;
+  }
+  tint();
+}
+
 async function start() {
   state = await api('GET', '/state');
   $('login').hidden = true;
@@ -573,6 +590,7 @@ const TABS = {
   scheduled: ['Scheduled', scheduledPane],
   plugins: ['Plugins', pluginsPane],
   usage: ['Usage', usagePane],
+  account: ['Account', accountPane],
 };
 let tab = 'models';
 
@@ -800,6 +818,23 @@ async function behaviourPane() {
         el('input', { type: 'checkbox', checked: settings.reviewMemory, onchange: (event) => save({ reviewMemory: event.target.checked }) }),
         el('div', {}, 'Learn from finished chats', el('p', { textContent: 'Five minutes after a chat goes quiet, its model looks back over it and updates the memory. Costs a little extra.' })))),
     error,
+  ];
+}
+
+async function accountPane() {
+  const theme = localStorage.getItem('theme') ?? 'system';
+  const themes = el('div', { className: 'segmented', role: 'radiogroup', 'aria-label': 'Appearance' },
+    ...[['system', 'Automatic'], ['dark', 'Dark'], ['light', 'Light']].map(([value, label]) =>
+      el('label', {}, el('input', { type: 'radio', name: 'theme', value, checked: theme === value, onchange: () => setTheme(value) }), label)));
+  const error = el('p', { className: 'error', role: 'alert' });
+  const signOut = el('button', { className: 'secondary', textContent: 'Sign out' });
+  signOut.onclick = working(signOut, error, async () => {
+    await api('POST', '/logout');
+    showLogin();
+  });
+  return [
+    el('section', { className: 'group' }, el('h3', { textContent: 'Appearance' }), themes, el('p', { textContent: 'Automatic follows this device.' })),
+    el('section', { className: 'group' }, el('h3', { textContent: 'This browser' }), el('p', { textContent: 'Stays signed in for 30 days.' }), el('div', { className: 'actions' }, signOut), error),
   ];
 }
 
