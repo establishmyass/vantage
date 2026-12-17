@@ -128,7 +128,7 @@ time { font-variant-numeric: tabular-nums; }
 .step summary::-webkit-details-marker { display: none; }
 .step summary svg { width: 13px; height: 13px; transition: transform .15s; }
 .step[open] summary svg { transform: rotate(90deg); }
-.step b { font-weight: 600; color: var(--text); }
+.step b { font-weight: 600; color: var(--text); white-space: nowrap; }
 .step .what { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .step.failed b { color: var(--danger); }
 .step.busy b { animation: pulse 1.6s ease-in-out infinite; }

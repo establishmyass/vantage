@@ -15,6 +15,7 @@ const config = (model = 'small', mode = 'auto'): acp.SessionConfigOption[] => [
   { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: mode, options: [{ value: 'auto', name: 'Auto' }, { value: 'default', name: 'Ask' }] },
 ];
 const chosen = new Map<string, { model: string; mode: string }>();
+const ended = new Set<string>();
 let calls = 0;
 
 async function play(session: string, text: string, context: acp.AgentContext): Promise<acp.PromptResponse> {
@@ -30,6 +31,8 @@ async function play(session: string, text: string, context: acp.AgentContext): P
   const steered = new Promise<string>((resolve) => steers.set(session, resolve));
   const task = text.trim().split('\n').at(-1)!;
 
+  if (task.includes('DEAD')) ended.add(session);
+  if (ended.has(session)) throw new acp.RequestError(-32603, 'Internal error', { details: 'The session has ended.' });
   if (task.includes('SAY-ALL')) await say(`I was told: ${text}`);
   else if (task.includes('COMMAND')) {
     await say('Let me run it.');
@@ -96,7 +99,7 @@ acp.agent({ name: 'fake' })
     note(`new ${params.systemPrompt ? 'with' : 'without'} system prompt`);
     return opened(id, params.mcpServers);
   })
-  .onRequest(agent.session.resume, ({ params }) => { note(`resume ${params.sessionId}`); return opened(params.sessionId, params.mcpServers ?? []); })
+  .onRequest(agent.session.resume, ({ params }) => { ended.delete(params.sessionId); note(`resume ${params.sessionId}`); return opened(params.sessionId, params.mcpServers ?? []); })
   .onRequest(agent.session.close, () => ({}))
   .onRequest(agent.session.setConfigOption, ({ params }) => {
     const now = { ...chosen.get(params.sessionId)!, [params.configId]: params.value };

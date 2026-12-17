@@ -24,7 +24,9 @@ async function api(method: string, path: string, body: object = {}): Promise<any
 let hidden = false;
 const screen = new Writable({ write(chunk, _encoding, done) { if (!hidden) process.stdout.write(chunk); done(); } });
 const terminal = createInterface({ input: process.stdin, output: screen, terminal: true });
-terminal.on('SIGINT', () => process.exit(130));
+/** Ctrl+C gives up on the sign-in in progress, or else on the questions. */
+let giveUp: () => void = () => process.exit(130);
+terminal.on('SIGINT', () => giveUp());
 terminal.on('close', () => process.exit(0));
 
 async function choose(title: string, options: [name: string, about: string][]): Promise<number> {
@@ -54,12 +56,15 @@ const agentState = async (id: string): Promise<AgentState> => (await api('GET', 
 async function job(id: string, kind: 'install' | 'login'): Promise<AgentState> {
   await api('POST', `/agents/${id}/${kind}`);
   const asking = new AbortController();
+  const leave = giveUp;
+  giveUp = () => void api('POST', `/agents/${id}/cancel`).catch(() => {});
   let shown: string[] = [];
   let asked = false;
   while (true) {
     const state = await agentState(id);
     if (!state.job) {
       asking.abort();
+      giveUp = leave;
       return state;
     }
     const lines = state.job.output.split('\n').filter(Boolean);
@@ -85,7 +90,7 @@ async function connectPlan(id: string): Promise<void> {
     state = await job(id, 'install');
   }
   if (state.state === 'signed-out') {
-    console.log(`\nSigning in to ${state.label}. Open the link in any browser.`);
+    console.log(`\nSigning in to ${state.label}. Open the link in any browser, or press Ctrl+C to skip this.`);
     state = await job(id, 'login');
   }
   console.log(state.state === 'ready' ? `\n${state.label} is connected.` : `\n${state.label} is not connected. ${state.error ?? ''}`);
@@ -104,7 +109,7 @@ const { agents, presets } = await api('GET', '/state') as { agents: AgentState[]
 const mode = await choose('How much may it do by itself?', [
   ['Full access', 'Nothing waits for you, except decisions only you can make'],
   ['Approve for me', 'A model checks each action. Safe ones go ahead, and you decide the rest'],
-  ['Ask before you go', 'Every action waits for your yes'],
+  ['Ask before you go', 'Every action waits for your yes. Subscription agents may look at files without asking'],
 ]);
 const persona = await choose('Which personality?', [['Blank slate', 'It forms its own over time'], ['Amadeus', 'Sharp, curious and dry, after the AI in Steins;Gate']]);
 await api('PUT', '/settings', { mode: ['full', 'auto', 'ask'][mode], persona: ['blank', 'amadeus'][persona] });

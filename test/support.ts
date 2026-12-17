@@ -93,7 +93,7 @@ function play(protocol: Protocol, response: ServerResponse, reply: Scripted, tur
     finish = () => {
       send({
         type: reply.stop ? 'response.incomplete' : 'response.completed',
-        response: { status: reply.stop ? 'incomplete' : 'completed', incomplete_details, output: [], usage: { input_tokens: reply.tokens ?? 10, output_tokens: 5, total_tokens: (reply.tokens ?? 10) + 5 } },
+        response: { id: `resp_${turn}`, status: reply.stop ? 'incomplete' : 'completed', incomplete_details, output: [], usage: { input_tokens: reply.tokens ?? 10, output_tokens: 5, total_tokens: (reply.tokens ?? 10) + 5 } },
       });
       response.end();
     };

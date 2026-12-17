@@ -189,13 +189,18 @@ export class Agent {
   }
 
   /** Ends everything about a chat before it is deleted. */
-  async forget(sessionId: string): Promise<void> {
+  forget(sessionId: string): void {
     this.stop(sessionId);
     this.#tasks.stopAll(sessionId);
+    this.#letGo(sessionId);
+  }
+
+  /** Closes a chat's conversation with its agent. The next turn picks it up again. */
+  #letGo(sessionId: string): void {
     const held = this.#chats.get(sessionId);
     this.#chats.delete(sessionId);
     held?.revoke();
-    await held?.chat.close();
+    void held?.chat.close();
   }
 
   async close(): Promise<void> {
@@ -559,6 +564,8 @@ export class Agent {
       } catch (error) {
         if (signal.aborted) throw error;
         recorder.finish(false);
+        // Some agents end a conversation after an error while their program lives on. Reopening it works either way.
+        this.#letGo(sessionId);
         throw failed(error);
       } finally {
         run.steer = undefined;
@@ -574,8 +581,7 @@ export class Agent {
       if (session.model) await open.chat.set('model', session.model);
       return open.chat;
     }
-    open?.revoke();
-    this.#chats.delete(session.id);
+    this.#letGo(session.id);
     const label = AGENTS[agent]!.label;
     const mcp = await this.#bridge.lend({
       tools: () => this.#plugins.tools().filter((tool) => !tool.kernelOnly),

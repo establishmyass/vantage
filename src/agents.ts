@@ -28,7 +28,8 @@ type Spec = {
   usage?: { command: string; read: (output: unknown) => Pool[] };
 };
 
-const npm = (...packages: string[]) => `npm install --global --no-fund --no-audit ${packages.map((name) => `${name}@latest`).join(' ')}`;
+// Claude Code puts its program in place with an install script, which newer npm versions only run when told to.
+const npm = (...packages: string[]) => `npm install --global --no-fund --no-audit --no-update-notifier --allow-scripts=@anthropic-ai/claude-code ${packages.map((name) => `${name}@latest`).join(' ')}`;
 
 export const AGENTS: Record<string, Spec> = {
   claude: {
@@ -262,13 +263,13 @@ function kill(child: ChildProcess): void {
 function explain(agent: string, error: unknown, open: boolean): Error {
   const { label } = AGENTS[agent]!;
   if (error instanceof acp.RequestError) {
-    const data = error.data as { resetsAt?: unknown; message?: unknown } | undefined;
+    const data = error.data as { resetsAt?: unknown; message?: unknown; details?: unknown } | undefined;
     if (error.code === SIGNED_OUT) return new SignedOut(`${label} is not signed in. Sign in from Settings, under Models.`, false);
     if (error.code === QUOTA) {
       const at = time(data?.resetsAt);
       return new ProviderError(`Your ${AGENTS[agent]!.plan} has reached its limit.`, at !== null, at === null ? undefined : Math.max(at - Date.now(), 0) + 1000, true);
     }
-    const detail = typeof data?.message === 'string' ? data.message : error.message;
+    const detail = [data?.message, data?.details].find((item) => typeof item === 'string') ?? error.message;
     if (open) return new ProviderError(`${label}: ${detail}`, false);
   }
   return open ? (error as Error) : new ProviderError(`${label} stopped unexpectedly.`, true);
@@ -276,21 +277,24 @@ function explain(agent: string, error: unknown, open: boolean): Error {
 
 function toCall(update: Partial<acp.ToolCallUpdate> & { toolCallId: string }, known: AgentCall | undefined): AgentCall {
   const meta = (update._meta ?? {}) as { is_mcp_tool_call?: boolean; claudeCode?: { toolName?: string } };
-  const input = (update.rawInput && typeof update.rawInput === 'object' && Object.keys(update.rawInput).length ? update.rawInput : known?.input ?? {}) as Record<string, unknown>;
-  const name = update.name ?? meta.claudeCode?.toolName ?? known?.name ?? update.kind ?? 'tool';
+  const raw = (update.rawInput && typeof update.rawInput === 'object' && Object.keys(update.rawInput).length ? update.rawInput : undefined) as Record<string, unknown> | undefined;
+  // Codex calls every tool from an MCP server "execute" and names the real one inside.
+  const mcp = meta.is_mcp_tool_call === true && typeof raw?.server === 'string' && typeof raw.tool === 'string' ? `mcp__${raw.server}__${raw.tool}` : undefined;
+  const input = (mcp ? raw!.arguments ?? {} : raw ?? known?.input ?? {}) as Record<string, unknown>;
+  const name = mcp ?? update.name ?? meta.claudeCode?.toolName ?? known?.name ?? update.kind ?? 'tool';
   // Only fields the agent's own program fills in count here. A title can quote the model, so it proves nothing.
-  const ours = known?.ours || name.startsWith('mcp__vantage__') || (meta.is_mcp_tool_call === true && input.server === 'vantage');
+  const ours = known?.ours || name.startsWith('mcp__vantage__');
   const said = (update.content ?? []).flatMap((part) =>
     part.type === 'content' && part.content.type === 'text' ? [part.content.text]
     : part.type === 'diff' ? [`${part.path}\n${(part.oldText ?? '').split('\n').map((line) => `- ${line}`).join('\n')}\n${part.newText.split('\n').map((line) => `+ ${line}`).join('\n')}`]
     : []).join('\n');
-  const raw = update.rawOutput === undefined || update.rawOutput === null ? '' : typeof update.rawOutput === 'string' ? update.rawOutput : JSON.stringify(update.rawOutput, null, 2);
+  const result = update.rawOutput === undefined || update.rawOutput === null ? '' : typeof update.rawOutput === 'string' ? update.rawOutput : JSON.stringify(update.rawOutput, null, 2);
   const stream = (update._meta as { terminal_output_delta?: { data?: string }; terminal_output?: { data?: string } } | undefined);
   const streamed = stream?.terminal_output_delta?.data !== undefined ? (known?.output ?? '') + stream.terminal_output_delta.data : stream?.terminal_output?.data;
   return {
     id: update.toolCallId, name, ours, input,
     title: update.title ?? known?.title ?? name,
-    output: streamed ?? (raw || said || known?.output || ''),
+    output: streamed ?? (result || said || known?.output || ''),
     state: update.status === 'completed' ? 'done' : update.status === 'failed' ? 'failed' : known?.state ?? 'open',
   };
 }

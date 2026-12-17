@@ -176,8 +176,8 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       if (mode) permissions.setMode(id!, mode);
       agent.events.emit('sessions');
     }],
-    ['DELETE', /^\/api\/sessions\/([\w-]+)$/, async ({ params: [id] }) => {
-      void agent.forget(id!);
+    ['DELETE', /^\/api\/sessions\/([\w-]+)$/, ({ params: [id] }) => {
+      agent.forget(id!);
       store.deleteSession(id!);
       permissions.events.emit('changed');
       tasks.events.emit('changed');

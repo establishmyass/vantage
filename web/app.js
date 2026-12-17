@@ -78,7 +78,7 @@ const readyAgents = () => state.agents.filter((agent) => agent.state === 'ready'
 const canChat = () => state.connections.length > 0 || readyAgents().length > 0;
 
 const MODES = {
-  ask: ['Ask before you go', 'Every action waits for your yes.'],
+  ask: ['Ask before you go', 'Every action waits for your yes. Subscription agents may look at files without asking.'],
   auto: ['Approve for me', 'A model checks each action against what you asked for. Safe ones go ahead, and you decide the rest.'],
   full: ['Full access', 'Nothing waits. The bot still asks when a decision is yours to make.'],
 };

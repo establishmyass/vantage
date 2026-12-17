@@ -106,6 +106,13 @@ test('a chat survives its agent crashing, a restart of Vantage, a limit that res
   await first.agent.idle(session.id);
   assert.equal(texts(store, session.id).at(-1), 'assistant: Carrying on: LIMIT');
 
+  first.agent.send(session.id, 'DEAD');
+  await first.agent.idle(session.id);
+  assert.equal(texts(store, session.id).at(-1), 'error!');
+  first.agent.send(session.id, 'Still there?');
+  await first.agent.idle(session.id);
+  assert.equal(texts(store, session.id).at(-1), 'assistant: Carrying on: Still there?', 'an ended conversation is opened again');
+
   first.agent.send(session.id, 'WAIT');
   while (!first.agent.live(session.id)?.partial.text) await once(first.agent.events, 'session');
   await first.agent.close();
