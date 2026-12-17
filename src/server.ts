@@ -1,0 +1,324 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { createRequire } from 'node:module';
+import { dirname, extname, join } from 'node:path';
+import type { Agent } from './agent.ts';
+import type { Config } from './config.ts';
+import { errorText, log } from './log.ts';
+import { PERSONAS, persona } from './persona.ts';
+import type { PluginHost } from './plugins.ts';
+import type { McpPlugin } from './plugins/mcp.ts';
+import { forgetMemory, listMemories } from './plugins/memory.ts';
+import { cancelJob, listJobs } from './plugins/schedule.ts';
+import { PRESETS, type Models } from './providers/index.ts';
+import type { Store } from './store.ts';
+import type { AgentEvent, Protocol } from './types.ts';
+
+const COOKIE = 'vantage_login';
+const LOGIN_DAYS = 30;
+const MAX_BODY = 1_000_000;
+const DEFAULT_CONTEXT_LIMIT = 160_000;
+
+/** An error whose message is meant for the person using the app. */
+class HttpError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const HEADERS = {
+  // Pictures only from here, so a reply cannot leak data by making the browser load an image from elsewhere.
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+  'cross-origin-opener-policy': 'same-origin',
+};
+
+const TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json',
+};
+
+const WEB = join(import.meta.dirname, '../web');
+const require = createRequire(import.meta.url);
+/** Every file the browser may load. Anything not listed does not exist. */
+const FILES: Record<string, string> = {
+  '/': join(WEB, 'index.html'),
+  ...Object.fromEntries(['app.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'].map((name) => [`/${name}`, join(WEB, name)])),
+  '/vendor/marked.js': join(dirname(require.resolve('marked')), 'marked.esm.js'),
+  '/vendor/purify.js': join(dirname(require.resolve('dompurify')), 'purify.es.mjs'),
+};
+
+const sha256 = (text: string) => createHash('sha256').update(text).digest();
+
+async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
+  // A cross-site form cannot send this type without the browser asking us first, which we never allow.
+  if (!request.headers['content-type']?.startsWith('application/json')) throw new HttpError(415, 'Expected JSON.');
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw new HttpError(413, 'That message is too large.');
+    chunks.push(chunk);
+  }
+  try {
+    const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    if (body && typeof body === 'object' && !Array.isArray(body)) return body as Record<string, unknown>;
+  } catch {
+    // Falls through to the error below.
+  }
+  throw new HttpError(400, 'Expected a JSON object.');
+}
+
+function text(body: Record<string, unknown>, key: string): string {
+  const value = body[key];
+  if (typeof value !== 'string' || !value.trim()) throw new HttpError(400, `"${key}" is required.`);
+  return value.trim();
+}
+
+function optionalText(body: Record<string, unknown>, key: string): string | undefined {
+  return body[key] === undefined ? undefined : text(body, key);
+}
+
+function oneOf<T extends string>(value: string, allowed: readonly T[], name: string): T {
+  if (!(allowed as readonly string[]).includes(value)) throw new HttpError(400, `"${name}" must be one of: ${allowed.join(', ')}.`);
+  return value as T;
+}
+
+export type Services = { config: Config; store: Store; models: Models; agent: Agent; plugins: PluginHost; mcp: McpPlugin };
+type Route = (context: { params: string[]; body: Record<string, unknown>; request: IncomingMessage }) => unknown;
+
+export function createHttpServer({ config, store, models, agent, plugins, mcp }: Services): Server {
+  const accessHash = sha256(config.accessToken);
+  const streams = new Set<ServerResponse>();
+
+  const loginHash = (request: IncomingMessage): string | undefined => {
+    const value = request.headers.cookie?.split(/;\s*/).find((item) => item.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
+    return value && sha256(value).toString('hex');
+  };
+  const signedIn = (request: IncomingMessage): boolean => {
+    const hash = loginHash(request);
+    return !!hash && !!store.db.prepare('SELECT 1 FROM logins WHERE hash = ? AND expires_at > ?').get(hash, Date.now());
+  };
+  const cookie = (value: string, seconds: number) =>
+    `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${seconds}${config.secureCookies ? '; Secure' : ''}`;
+
+  const requireSession = (id: string) => {
+    const session = store.session(id);
+    if (!session) throw new HttpError(404, 'This chat no longer exists.');
+    return session;
+  };
+
+  const state = () => ({
+    connections: store.connections(),
+    presets: PRESETS,
+    personas: Object.keys(PERSONAS),
+    settings: {
+      persona: persona(store),
+      effort: store.setting('effort') ?? 'high',
+      reviewMemory: store.setting('review_memory') !== 'off',
+      lastConnectionId: store.setting('last_connection'),
+      lastModel: store.setting('last_model'),
+    },
+  });
+
+  const routes: [string, RegExp, Route][] = [
+    ['GET', /^\/api\/state$/, state],
+
+    ['POST', /^\/api\/sessions$/, ({ body }) => {
+      const connectionId = text(body, 'connectionId');
+      const model = text(body, 'model');
+      if (!store.connection(connectionId)) throw new HttpError(400, 'That model connection no longer exists.');
+      store.setSetting('last_connection', connectionId);
+      store.setSetting('last_model', model);
+      const session = store.createSession(connectionId, model);
+      agent.events.emit('sessions');
+      return session;
+    }],
+    ['PATCH', /^\/api\/sessions\/([\w-]+)$/, ({ params: [id], body }) => {
+      requireSession(id!);
+      const change = { title: optionalText(body, 'title'), connectionId: optionalText(body, 'connectionId'), model: optionalText(body, 'model') };
+      if (change.connectionId && !store.connection(change.connectionId)) throw new HttpError(400, 'That model connection no longer exists.');
+      store.updateSession(id!, change);
+      if (change.connectionId) store.setSetting('last_connection', change.connectionId);
+      if (change.model) store.setSetting('last_model', change.model);
+      agent.events.emit('sessions');
+    }],
+    ['DELETE', /^\/api\/sessions\/([\w-]+)$/, ({ params: [id] }) => {
+      agent.stop(id!);
+      store.deleteSession(id!);
+      agent.events.emit('sessions');
+    }],
+    ['POST', /^\/api\/sessions\/([\w-]+)\/messages$/, ({ params: [id], body }) => {
+      requireSession(id!);
+      agent.send(id!, text(body, 'text'));
+    }],
+    ['POST', /^\/api\/sessions\/([\w-]+)\/retry$/, ({ params: [id] }) => {
+      requireSession(id!);
+      agent.wake(id!);
+    }],
+    ['POST', /^\/api\/sessions\/([\w-]+)\/stop$/, ({ params: [id] }) => agent.stop(id!)],
+
+    ['POST', /^\/api\/connections$/, async ({ body }) => {
+      const preset = PRESETS.find((item) => item.id === body.preset);
+      const baseUrl = preset?.baseUrl ?? text(body, 'baseUrl').replace(/\/+$/, '');
+      if (!/^https?:$/.test(URL.parse(baseUrl)?.protocol ?? '')) throw new HttpError(400, 'The address must start with http:// or https://.');
+      const limit = body.contextLimit === undefined ? DEFAULT_CONTEXT_LIMIT : Number(body.contextLimit);
+      if (!Number.isInteger(limit) || limit < 2000) throw new HttpError(400, 'The context limit must be a whole number of at least 2000.');
+      const connection = store.addConnection({
+        label: preset?.label ?? new URL(baseUrl).host,
+        protocol: preset?.protocol ?? oneOf<Protocol>(text(body, 'protocol'), ['anthropic', 'responses', 'chat'], 'protocol'),
+        baseUrl,
+        auth: 'key',
+        contextLimit: limit,
+      }, preset ? text(body, 'key') : (optionalText(body, 'key') ?? ''));
+      try {
+        return { connection, models: await models.list(connection.id) };
+      } catch (error) {
+        store.deleteConnection(connection.id);
+        throw new HttpError(400, `Could not connect: ${errorText(error)}`);
+      }
+    }],
+    ['GET', /^\/api\/connections\/([\w-]+)\/models$/, ({ params: [id] }) => models.list(id!)],
+    ['DELETE', /^\/api\/connections\/([\w-]+)$/, async ({ params: [id] }) => {
+      const revoked = store.connection(id!)?.auth === 'chatgpt' ? await models.chatgpt.revoke(id!) : true;
+      store.deleteConnection(id!);
+      return { revoked };
+    }],
+    ['POST', /^\/api\/chatgpt\/start$/, ({ body, request }) => {
+      const port = Number(new URL(`http://${request.headers.host}`).port || 80);
+      return { url: models.chatgpt.start(port, optionalText(body, 'connectionId')) };
+    }],
+    // For when the browser is not on the machine the tunnel ends at: paste the address it was sent to.
+    ['POST', /^\/api\/chatgpt\/finish$/, ({ body }) => {
+      const url = URL.parse(text(body, 'url'));
+      if (!url) throw new HttpError(400, 'Paste the whole address, starting with http://127.0.0.1.');
+      return models.chatgpt.finish(url.searchParams);
+    }],
+
+    ['PUT', /^\/api\/settings$/, ({ body }) => {
+      const chosenPersona = optionalText(body, 'persona');
+      const effort = optionalText(body, 'effort');
+      const timezone = optionalText(body, 'timezone');
+      if (chosenPersona) store.setSetting('persona', oneOf(chosenPersona, Object.keys(PERSONAS), 'persona'));
+      if (effort) store.setSetting('effort', oneOf(effort, ['low', 'medium', 'high', 'xhigh'], 'effort'));
+      if (typeof body.reviewMemory === 'boolean') store.setSetting('review_memory', body.reviewMemory ? 'on' : 'off');
+      if (timezone) store.setSetting('timezone', oneOf(timezone, [...Intl.supportedValuesOf('timeZone'), 'UTC'], 'timezone'));
+    }],
+    ['GET', /^\/api\/plugins$/, () => ({ plugins: plugins.info(), servers: mcp.status(), mcp: mcp.config() })],
+    ['PUT', /^\/api\/mcp$/, async ({ body }) => {
+      try {
+        await mcp.configure(typeof body.config === 'string' ? body.config : '');
+      } catch (error) {
+        throw new HttpError(400, errorText(error));
+      }
+      return mcp.status();
+    }],
+    ['GET', /^\/api\/memories$/, () => listMemories(store)],
+    ['DELETE', /^\/api\/memories\/(\d+)$/, ({ params: [id] }) => void forgetMemory(store, Number(id))],
+    ['GET', /^\/api\/jobs$/, () => listJobs(store)],
+    ['DELETE', /^\/api\/jobs\/(\d+)$/, ({ params: [id] }) => void cancelJob(store, Number(id))],
+    ['GET', /^\/api\/usage$/, () => store.usageSince(Date.now() - 30 * 86_400_000)],
+  ];
+
+  /** One stream per open page. It starts with a full snapshot, so reconnecting needs no catching up. */
+  function stream(request: IncomingMessage, response: ServerResponse, sessionId: string | null): void {
+    response.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+    const send = (event: string, data: unknown) => response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    const onSession = (id: string, event: AgentEvent) => { if (id === sessionId) send('session', event); };
+    const onSessions = () => send('sessions', store.sessions());
+    onSessions();
+    if (sessionId) {
+      send('snapshot', {
+        sessionId, messages: store.messages(sessionId), running: agent.isRunning(sessionId), partial: agent.partial(sessionId) ?? { text: '', thinking: '' },
+      });
+      agent.events.on('session', onSession);
+    }
+    agent.events.on('sessions', onSessions);
+    const heartbeat = setInterval(() => response.write(': \n\n'), 20_000);
+    streams.add(response);
+    response.on('close', () => {
+      clearInterval(heartbeat);
+      streams.delete(response);
+      agent.events.off('session', onSession);
+      agent.events.off('sessions', onSessions);
+    });
+  }
+
+  async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const url = new URL(request.url ?? '/', 'http://vantage');
+    const json = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+      response.writeHead(status, { ...HEADERS, 'content-type': 'application/json', 'cache-control': 'no-store', ...headers });
+      response.end(JSON.stringify(body ?? {}));
+    };
+
+    if (url.pathname === '/healthz') {
+      store.db.prepare('SELECT 1').get();
+      return json(200, { ok: true });
+    }
+    const file = request.method === 'GET' ? FILES[url.pathname] : undefined;
+    if (file) {
+      const content = await readFile(file);
+      response.writeHead(200, { ...HEADERS, 'content-type': TYPES[extname(file)] ?? TYPES['.js']!, 'cache-control': 'no-cache' });
+      return void response.end(content);
+    }
+    if (request.method === 'GET' && url.pathname === '/oauth/callback') {
+      // Arrives from OpenAI's site without our cookie. The one-time `state` inside is what vouches for it.
+      let outcome = 'connected';
+      try {
+        await models.chatgpt.finish(url.searchParams);
+      } catch (error) {
+        outcome = errorText(error);
+      }
+      response.writeHead(303, { ...HEADERS, location: `/#signin=${encodeURIComponent(outcome)}` });
+      return void response.end();
+    }
+    if (request.method === 'POST' && url.pathname === '/api/login') {
+      // The token is 256 random bits, so guessing is hopeless and needs no rate limit.
+      const given = sha256(text(await readJson(request), 'token'));
+      if (!timingSafeEqual(given, accessHash)) throw new HttpError(401, 'That access token is not right.');
+      const value = randomBytes(32).toString('base64url');
+      store.db.prepare('DELETE FROM logins WHERE expires_at < ?').run(Date.now());
+      store.db.prepare('INSERT INTO logins VALUES (?, ?)').run(sha256(value).toString('hex'), Date.now() + LOGIN_DAYS * 86_400_000);
+      return json(200, {}, { 'set-cookie': cookie(value, LOGIN_DAYS * 86_400) });
+    }
+
+    if (!url.pathname.startsWith('/api/')) throw new HttpError(404, 'Not found.');
+    if (!signedIn(request)) throw new HttpError(401, 'Sign in first.');
+    if (request.method === 'GET' && url.pathname === '/api/events') {
+      const sessionId = url.searchParams.get('session');
+      return stream(request, response, sessionId && store.session(sessionId) ? sessionId : null);
+    }
+    const body = request.method === 'GET' ? {} : await readJson(request);
+    if (url.pathname === '/api/logout') {
+      store.db.prepare('DELETE FROM logins WHERE hash = ?').run(loginHash(request)!);
+      return json(200, {}, { 'set-cookie': cookie('', 0) });
+    }
+    for (const [method, pattern, route] of routes) {
+      const match = method === request.method && pattern.exec(url.pathname);
+      if (match) return json(200, await route({ params: match.slice(1), body, request }));
+    }
+    throw new HttpError(404, 'Not found.');
+  }
+
+  const server = createServer((request, response) => {
+    handle(request, response).catch((error) => {
+      const status = error instanceof HttpError ? error.status : 500;
+      if (status === 500) log('error', 'http.failed', { path: request.url?.split('?')[0], error: errorText(error) });
+      if (response.headersSent) return void response.destroy();
+      response.writeHead(status, { ...HEADERS, 'content-type': 'application/json' });
+      response.end(JSON.stringify({ error: errorText(error) }));
+    });
+  });
+  // Event streams never finish by themselves and would hold up a shutdown.
+  const close = server.close.bind(server);
+  server.close = (callback) => {
+    close(callback);
+    streams.forEach((response) => response.end());
+    return server;
+  };
+  return server;
+}
