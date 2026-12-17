@@ -37,11 +37,13 @@ export function launch(dataDir: string, user: User, command: string[], extraEnv:
   }
   const home = join(dataDir, 'home', user);
   const drop = isolated ? ['setpriv', `--reuid=${USERS[user]}`, `--regid=${WORK_GROUP}`, '--clear-groups', '--no-new-privs'] : [];
-  const [file, ...args] = [...drop, 'sh', '-c', 'umask 002; exec "$@"', 'sh', ...command] as [string, ...string[]];
+  // The kernel itself is not allowed into the workspace, so the switch of user has to come before the switch of folder.
+  const enter = ['sh', '-c', 'umask 002; cd "$0" && exec "$@"', join(dataDir, 'workspace')];
+  const [file, ...args] = [...drop, ...enter, ...command] as [string, ...string[]];
   return {
     file,
     args,
-    cwd: join(dataDir, 'workspace'),
+    cwd: '/',
     env: {
       HOME: home,
       PATH: `${home}/.local/bin:${home}/.npm-global/bin:/usr/local/bin:/usr/bin:/bin`,

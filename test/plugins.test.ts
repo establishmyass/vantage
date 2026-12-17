@@ -124,7 +124,6 @@ test('the agent’s shell works in its folder and cannot reach the kernel’s se
   chmodSync(dataDir, 0o755);
   prepareFolders(dataDir);
   writeFileSync(join(dataDir, 'private/vantage.db'), 'kernel only');
-  writeFileSync(join(dataDir, 'home/delegate/.keep'), '');
   const { host, close } = await kernel({ plugins: [shell], dataDir });
   const sh = async (command: string, extra = {}) => host.run(call('shell', { command, ...extra }), context());
 
