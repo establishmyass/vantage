@@ -3,7 +3,7 @@ import { chmodSync } from 'node:fs';
 import { once } from 'node:events';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { acpUsage, AGENTS, antigravityUsage, grokUsage, readable } from '../src/agents.ts';
+import { acpUsage, AGENTS, antigravityUsage, claudeUsage, grokUsage, readable } from '../src/agents.ts';
 import { delegate } from '../src/plugins/delegate.ts';
 import { launch, prepareFolders, run } from '../src/sandbox.ts';
 import type { Kernel } from './support.ts';
@@ -22,6 +22,34 @@ test('quotas from every agent come out in one shape', () => {
     { window: '5h', remaining_fraction: 0.25, reset_time: reset }, { window: 'weekly', remaining_fraction: 1, reset_time: '1970-01-01T00:00:00Z' }, { window: 'weekly', remaining_fraction: 0, disabled: true },
   ] }] } } }), [{ label: 'Gemini', meters: [{ label: '5-hour limit', usedPercent: 75, resetsAt }, { label: 'Weekly limit', usedPercent: 0, resetsAt: null }] }]);
   for (const bad of [undefined, null, {}, { status: 'ok' }, { pools: [{}] }]) assert.deepEqual([acpUsage(bad), grokUsage(bad), antigravityUsage(bad)], [[], [], []]);
+});
+
+test('Claude plan usage is read with the login Claude Code saved', async () => {
+  const asked: { url: string; headers: Record<string, string> }[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    asked.push({ url, headers: init.headers as Record<string, string> });
+    return Response.json({
+      five_hour: { utilization: 42, resets_at: '2030-01-01T05:00:00Z' },
+      seven_day: { utilization: 7.5, resets_at: 1_893_456_000 },
+      seven_day_opus: null,
+      limits: [{ kind: 'weekly_scoped', percent: 3, resets_at: '2030-01-07T00:00:00Z', scope: { model: { display_name: 'Fable' } } }, { kind: 'other', percent: 50 }],
+    });
+  }) as typeof fetch;
+  try {
+    const login = (expiresAt: number) => ({ claudeAiOauth: { accessToken: 'sk-ant-oat-test', expiresAt, subscriptionType: 'max' } });
+    assert.deepEqual(await claudeUsage(login(Date.now() + 60_000)), [{ label: 'Claude Max', meters: [
+      { label: '5-hour limit', usedPercent: 42, resetsAt: Date.parse('2030-01-01T05:00:00Z') },
+      { label: 'Weekly limit', usedPercent: 7.5, resetsAt: 1_893_456_000_000 },
+      { label: 'Weekly, Fable', usedPercent: 3, resetsAt: Date.parse('2030-01-07T00:00:00Z') },
+    ] }]);
+    assert.equal(asked[0]!.url, 'https://api.anthropic.com/api/oauth/usage');
+    assert.equal(asked[0]!.headers.authorization, 'Bearer sk-ant-oat-test');
+    for (const nothing of [login(Date.now() - 1), {}, null]) assert.deepEqual(await claudeUsage(nothing), [], 'an expired or missing login is not sent');
+    assert.equal(asked.length, 1);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('terminal output is shown as plain lines', () => {

@@ -24,8 +24,8 @@ type Spec = {
   login: string;
   /** The value of the agent's own "mode" option in which it asks before acting. Vantage then answers for the user. */
   asks?: string;
-  /** Prints usage as JSON, for agents that do not report it over the protocol. */
-  usage?: { command: string; read: (output: unknown) => Pool[] };
+  /** Prints JSON to read usage from, for agents that do not report it over the protocol. */
+  usage?: { command: string; read: (output: unknown) => Pool[] | Promise<Pool[]> };
 };
 
 // Claude Code puts its program in place with an install script, which newer npm versions only run when told to.
@@ -38,6 +38,8 @@ export const AGENTS: Record<string, Spec> = {
     start: 'CLAUDE_CODE_EXECUTABLE="$(command -v claude)" exec claude-agent-acp',
     install: npm('@anthropic-ai/claude-code', '@agentclientprotocol/claude-agent-acp'),
     login: 'claude auth login --claudeai',
+    // Read as the agent's own user, which only reads. Vantage never writes the file or refreshes the login.
+    usage: { command: 'cat "$HOME/.claude/.credentials.json"', read: claudeUsage },
     asks: 'default',
   },
   codex: {
@@ -110,6 +112,35 @@ function windowName(window: string | null | undefined): string | undefined {
   if (days === '1' || hours === '24') return 'Daily limit';
   if (days) return `${days}-day limit`;
   return hours ? `${hours}-hour limit` : undefined;
+}
+
+/**
+ * Claude reports usage to the signed-in program only, so ask as it does: with its login, at the address it uses.
+ * After Orca (github.com/stablyai/orca). An expired login shows nothing until Claude Code next renews it.
+ */
+export async function claudeUsage(output: unknown): Promise<Pool[]> {
+  const login = (output as { claudeAiOauth?: { accessToken?: string; expiresAt?: number; subscriptionType?: string } } | null)?.claudeAiOauth;
+  if (!login?.accessToken || (login.expiresAt ?? Infinity) < Date.now()) return [];
+  const response = await fetch('https://api.anthropic.com/api/oauth/usage', {
+    headers: { authorization: `Bearer ${login.accessToken}`, 'anthropic-beta': 'oauth-2025-04-20', 'user-agent': 'claude-code/2.1.0' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok) throw new Error(`Claude's usage page answered ${response.status}.`);
+  type Window = { utilization?: number; used_percentage?: number; resets_at?: string | number } | null;
+  const reply = await response.json() as Record<string, Window> & { limits?: { kind?: string; percent?: number; resets_at?: string | number; scope?: { model?: { display_name?: string } } }[] };
+  const meter = (label: string, window: Window | undefined): Meter[] => {
+    const usedPercent = percent(window?.utilization ?? window?.used_percentage);
+    return usedPercent === undefined ? [] : [{ label, usedPercent, resetsAt: time(window?.resets_at) }];
+  };
+  const models = (reply.limits ?? []).filter((limit) => limit.kind === 'weekly_scoped' && limit.scope?.model?.display_name)
+    .flatMap((limit) => meter(`Weekly, ${limit.scope!.model!.display_name}`, { used_percentage: limit.percent, resets_at: limit.resets_at }));
+  const meters = [
+    ...meter('5-hour limit', reply.five_hour),
+    ...meter('Weekly limit', reply.seven_day),
+    ...(models.length ? models : [...meter('Weekly, Opus', reply.seven_day_opus), ...meter('Weekly, Sonnet', reply.seven_day_sonnet)]),
+  ];
+  const plan = login.subscriptionType ? `Claude ${login.subscriptionType[0]!.toUpperCase()}${login.subscriptionType.slice(1)}` : 'Claude plan';
+  return meters.length ? [{ label: plan, meters }] : [];
 }
 
 export function grokUsage(output: unknown): Pool[] {
@@ -390,11 +421,26 @@ export class Agents {
     return code === 0;
   }
 
+  /** The program's own read first, which works before any conversation. Then what it reports over the protocol. */
   async #quota(spec: Spec, live: Live): Promise<Pool[]> {
-    if (live.init.agentCapabilities?.quota) return acpUsage(await live.context.request(acp.methods.agent.quota.status, {}));
-    if (!spec.usage) return [];
-    const { output, code } = await run(launch(this.#dataDir, 'delegate', ['sh', '-c', `${spec.usage.command} 2>/dev/null`], { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }), { signal: AbortSignal.timeout(30_000) });
-    return code === 0 ? spec.usage.read(JSON.parse(output)) : [];
+    const pools = spec.usage
+      ? await this.#readUsage(spec.usage).catch((error) => { log('warn', 'agent.usage_failed', { agent: spec.label, error: errorText(error) }); return []; })
+      : [];
+    if (pools.length || !live.init.agentCapabilities?.quota) return pools;
+    return acpUsage(await live.context.request(acp.methods.agent.quota.status, {}));
+  }
+
+  async #readUsage(usage: NonNullable<Spec['usage']>): Promise<Pool[]> {
+    const { output, code } = await run(launch(this.#dataDir, 'delegate', ['sh', '-c', `${usage.command} 2>/dev/null`], { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }), { signal: AbortSignal.timeout(30_000) });
+    if (code !== 0) return [];
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(output);
+    } catch {
+      // The error would quote the output, which may hold a login.
+      throw new Error('The usage was not readable.');
+    }
+    return await usage.read(parsed);
   }
 
   /** Starts or resumes a conversation. It always runs in the agent's own "ask first" mode. */
