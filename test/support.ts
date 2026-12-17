@@ -1,0 +1,149 @@
+import { mkdtempSync } from 'node:fs';
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Agent } from '../src/agent.ts';
+import { PluginHost, type Plugin } from '../src/plugins.ts';
+import { Models } from '../src/providers/index.ts';
+import { Store } from '../src/store.ts';
+import type { Protocol, Tool } from '../src/types.ts';
+import { Vault } from '../src/vault.ts';
+
+export const MASTER_KEY = 'test-master-key-that-is-long-enough-00';
+export const API_KEY = 'sk-test-plaintext-marker';
+
+type Call = { name: string; input?: unknown; rawInput?: string };
+export type Scripted = {
+  text?: string; thinking?: string; calls?: Call[]; tokens?: number;
+  stop?: 'refusal' | 'length'; status?: number; cutShort?: boolean; hang?: boolean;
+};
+
+/** A model server that speaks one of the three wire formats, plays back scripted replies, and keeps every request. */
+export async function fakeModel(protocol: Protocol, script: (Scripted | ((body: any) => Scripted))[]) {
+  const requests: any[] = [];
+  const server = createServer(async (request, response) => {
+    if (request.method === 'GET') {
+      response.setHeader('content-type', 'application/json');
+      return void response.end(JSON.stringify({ data: [{ id: 'test-model', type: 'model' }], has_more: false }));
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    requests.push(body);
+    const next = script.shift() ?? { text: 'script finished' };
+    play(protocol, response, typeof next === 'function' ? next(body) : next, requests.length);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  return {
+    requests,
+    url: `http://127.0.0.1:${port}${protocol === 'anthropic' ? '' : '/v1'}`,
+    close: () => { server.closeAllConnections(); server.close(); },
+  };
+}
+
+function play(protocol: Protocol, response: ServerResponse, reply: Scripted, turn: number): void {
+  if (reply.status) {
+    response.writeHead(reply.status, { 'content-type': 'application/json' });
+    return void response.end(JSON.stringify({ type: 'error', error: { type: 'test', message: `scripted ${reply.status}` } }));
+  }
+  response.writeHead(200, { 'content-type': 'text/event-stream' });
+  const calls = (reply.calls ?? []).map((call, index) => ({ id: `call_${turn}_${index}`, name: call.name, json: call.rawInput ?? JSON.stringify(call.input ?? {}) }));
+  const send = (data: any) => response.write(`${data.type ? `event: ${data.type}\n` : ''}data: ${JSON.stringify(data)}\n\n`);
+  const done = () => { if (reply.cutShort) response.destroy(); else if (!reply.hang) finish(); };
+  let finish = () => {};
+
+  if (protocol === 'anthropic') {
+    const usage = { input_tokens: reply.tokens ?? 10, output_tokens: 5, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+    send({ type: 'message_start', message: { id: `msg_${turn}`, type: 'message', role: 'assistant', model: 'test-model', content: [], stop_reason: null, stop_sequence: null, usage } });
+    let index = 0;
+    const block = (start: object, ...deltas: object[]) => {
+      send({ type: 'content_block_start', index, content_block: start });
+      deltas.forEach((delta) => send({ type: 'content_block_delta', index, delta }));
+      send({ type: 'content_block_stop', index: index++ });
+    };
+    if (reply.thinking !== undefined) {
+      block({ type: 'thinking', thinking: '', signature: '' }, { type: 'thinking_delta', thinking: reply.thinking }, { type: 'signature_delta', signature: `signed-${turn}` });
+    }
+    if (reply.text) block({ type: 'text', text: '' }, { type: 'text_delta', text: reply.text });
+    calls.forEach((call) => block({ type: 'tool_use', id: call.id, name: call.name, input: {} }, { type: 'input_json_delta', partial_json: call.json }));
+    const stop_reason = reply.stop === 'refusal' ? 'refusal' : reply.stop === 'length' ? 'max_tokens' : calls.length ? 'tool_use' : 'end_turn';
+    finish = () => {
+      send({ type: 'message_delta', delta: { stop_reason, stop_sequence: null, stop_details: null }, usage });
+      send({ type: 'message_stop' });
+      response.end();
+    };
+  } else if (protocol === 'responses') {
+    const items: any[] = [];
+    if (reply.thinking !== undefined) items.push({ type: 'reasoning', id: `rs_${turn}`, summary: [], encrypted_content: `signed-${turn}` });
+    if (reply.text) {
+      send({ type: 'response.output_text.delta', delta: reply.text });
+      items.push({ type: 'message', id: `msg_${turn}`, role: 'assistant', status: 'completed', content: [{ type: 'output_text', text: reply.text, annotations: [] }] });
+    }
+    calls.forEach((call) => items.push({ type: 'function_call', id: `fc_${call.id}`, call_id: call.id, name: call.name, arguments: call.json, status: 'completed' }));
+    items.forEach((item, output_index) => send({ type: 'response.output_item.done', output_index, item }));
+    const incomplete_details = reply.stop ? { reason: reply.stop === 'refusal' ? 'content_filter' : 'max_output_tokens' } : null;
+    finish = () => {
+      send({
+        type: reply.stop ? 'response.incomplete' : 'response.completed',
+        response: { status: reply.stop ? 'incomplete' : 'completed', incomplete_details, output: [], usage: { input_tokens: reply.tokens ?? 10, output_tokens: 5 } },
+      });
+      response.end();
+    };
+  } else {
+    const chunk = (delta: object, finish_reason: string | null = null) => send({ choices: [{ index: 0, delta, finish_reason }] });
+    if (reply.thinking !== undefined) chunk({ reasoning_content: reply.thinking });
+    if (reply.text) chunk({ role: 'assistant', content: reply.text });
+    calls.forEach((call, index) => {
+      // Arguments arrive in pieces, and some vendors attach a signature that has to come back.
+      const half = Math.ceil(call.json.length / 2);
+      chunk({ tool_calls: [{ index, id: call.id, type: 'function', function: { name: call.name, arguments: call.json.slice(0, half) }, extra_content: { signature: `signed-${turn}` } }] });
+      chunk({ tool_calls: [{ index, function: { arguments: call.json.slice(half) } }] });
+    });
+    finish = () => {
+      chunk({}, reply.stop === 'refusal' ? 'content_filter' : reply.stop === 'length' ? 'length' : calls.length ? 'tool_calls' : 'stop');
+      send({ choices: [], usage: { prompt_tokens: reply.tokens ?? 10, completion_tokens: 5 } });
+      response.write('data: [DONE]\n\n');
+      response.end();
+    };
+  }
+  // Let what was written so far reach the client before ending or cutting the connection.
+  setTimeout(done, 5);
+}
+
+export const tempDir = () => mkdtempSync(join(tmpdir(), 'vantage-test-'));
+
+export function openStore(dir = tempDir()): Store {
+  return new Store(join(dir, 'vantage.db'), new Vault(MASTER_KEY));
+}
+
+export type Kernel = Awaited<ReturnType<typeof kernel>>;
+
+export async function kernel({ tools = [], plugins = [], store = openStore(), dataDir = tempDir() }: { tools?: Tool[]; plugins?: Plugin[]; store?: Store; dataDir?: string } = {}) {
+  const models = new Models(store);
+  const host = new PluginHost();
+  const agent = new Agent(store, models, host, [1, 1]);
+  const services = { dataDir, store, models, agent };
+  await host.load({ name: 'test-tools', setup: ({ setTools }) => setTools(tools) }, services, true);
+  for (const plugin of plugins) await host.load(plugin, services, true);
+  return {
+    store, models, host, agent, services,
+    connect: (model: { url: string }, protocol: Protocol, contextLimit = 100_000) =>
+      store.addConnection({ label: 'Test', protocol, baseUrl: model.url, auth: 'key', contextLimit }, API_KEY),
+    close: async () => { await agent.close(); await host.close(); store.db.close(); },
+  };
+}
+
+export const echo = (log: string[] = []): Tool => ({
+  name: 'echo',
+  description: 'Say it back',
+  input: { type: 'object', additionalProperties: false, required: ['value'], properties: { value: { type: 'string' } } },
+  run: async ({ value }: { value: string }) => { log.push(value); return `echo: ${value}`; },
+});
+
+export const readBody = async (request: IncomingMessage): Promise<string> => {
+  const chunks: Buffer[] = [];
+  for await (const chunk of request) chunks.push(chunk);
+  return Buffer.concat(chunks).toString();
+};
