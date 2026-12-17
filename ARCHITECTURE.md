@@ -10,6 +10,7 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
                                     │        ▲                                          bridge.ts
                                     │        └── plugins.ts ── control, memory, schedule, shell, delegate, mcp, your own
                                     ├── tasks.ts (work in the background)
+                                    ├── notify.ts ── email, webhook, text message
                                     └── store.ts (SQLite)        sandbox.ts: every tool and agent runs as another user
 ```
 
@@ -24,6 +25,8 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | Own agent loop | Crash recovery, frozen prefixes and several vendors in one history need control over every step. It stays small enough to read in one sitting. | LangChain, Vercel AI SDK, vendor agent SDKs: each hides the history this design has to own. |
 | [Agent Client Protocol](https://agentclientprotocol.com) for subscriptions | One protocol drives all four vendors' agents, and its permission requests are what lets them share one approval queue. | Headless modes: each has its own flags and output, and no way to ask. |
 | Caddy | Gets and renews certificates with no setup. | nginx with certbot: two programs and a timer. |
+| `nodemailer` for email, `uqr` for the QR code | Neither has dependencies of its own. | Writing SMTP by hand: TLS upgrades and odd servers are where mail breaks. |
+| Codes from an authenticator app (TOTP) | Works offline with any authenticator and any password manager, in about 40 lines. | Passkeys: the better answer, but they need a domain and a browser for the first one, which the setup in a terminal does not have. |
 | Vendor SDKs (`@anthropic-ai/sdk`, `openai`) | Streaming and errors are theirs to keep correct. Their retries are off, because the loop does its own. | LiteLLM or another gateway: one more service that would hold every key. |
 | Rootless Podman with Quadlet | systemd starts, restarts and health-checks the container like any service. | Docker: a root daemon. |
 
@@ -44,8 +47,10 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/plugins/` | Built-in plugins. They use the same interface as installed ones. |
 | `src/sandbox.ts` | Starts every child process as an unprivileged user, and kills the whole group when it is stopped. |
 | `src/server.ts` | Sign-in, the JSON API, the event stream, static files. |
+| `src/security.ts` | Codes from the authenticator app, recovery codes, and slowing down guessing. |
+| `src/notify.ts` | Alerts by email, webhook and text message. |
 | `src/persona.ts` | The system prompt: Amadeus or a blank slate, then the working principles. |
-| `src/setup.ts` | The setup questions in the terminal. |
+| `src/setup.ts` | The setup questions in the terminal, then the access token and two-step sign-in. |
 | `install.sh`, `deploy/` | Installing, updating and rolling back. |
 | `web/` | The app. It installs to a phone's home screen. |
 
@@ -61,7 +66,7 @@ Three wire formats cover the field. Adding a vendor that speaks one of them take
 
 ### Subscription plans
 
-Claude Code, Codex, Grok Build and Antigravity run as their vendors ship them, signed in by you through the vendor's own sign-in. Vantage talks to them over the Agent Client Protocol and never reads the stored tokens. An agent can power a chat from start to finish, or take a task from another model. Checked in December 2026:
+Claude Code, Codex, Grok Build and Antigravity run as their vendors ship them, signed in by you through the vendor's own sign-in. Vantage talks to them over the Agent Client Protocol. The one token it reads is Claude's, for plan usage. An agent can power a chat from start to finish, or take a task from another model. Checked in December 2026:
 
 | Plan | What the vendor says |
 |---|---|
@@ -72,7 +77,7 @@ Claude Code, Codex, Grok Build and Antigravity run as their vendors ship them, s
 
 This reading covers your own plan on your own server. A product that serves other people should use API keys, or ask the vendor.
 
-**Plan usage** comes from each program, never from a private endpoint. Claude Code and Codex report it over the protocol, Grok and Antigravity through their `usage` commands. The direct ChatGPT connection has no supported way to read it, so the app links to OpenAI's page.
+**Plan usage.** Codex reports it over the protocol, and Grok and Antigravity through their `usage` commands. Claude Code reports it over the protocol only once a conversation has run, so Vantage asks Anthropic directly, as [Orca](https://github.com/stablyai/orca) does: it reads the login Claude Code saved, as the agents' user and with `cat`, which cannot change it, and sends the access token to the usage page Claude Code itself uses (`api.anthropic.com/api/oauth/usage`). The token stays in memory for that one request. It is never stored, logged or refreshed. An expired one is not sent, and the meters come back once Claude Code renews it. That page is not a published API, and Anthropic's terms say other products may not hold Claude.ai tokens. So it may change without notice, and a product for other people should leave it out. The direct ChatGPT connection has no supported way to read usage, so the app links to OpenAI's page.
 
 ### Choosing a model
 
@@ -141,11 +146,20 @@ A closed edition can live outside this repository in that second folder. The cor
 
 ## Isolation
 
+From outside in:
+
+1. The firewall lets in SSH, HTTP and HTTPS. Nothing else on the server can be reached.
+2. Signing in takes the access token (256 random bits) and a 6-digit code from an authenticator app. Each code works once. Ten recovery codes, stored hashed, stand in for a lost phone. A browser stays signed in for 30 days, in a cookie that scripts cannot read and other sites cannot send. A new access token or a new authenticator key signs every browser out.
+3. Each address gets five tries, then waits 1, 2, 4 minutes and longer between them, up to a day. Once someone has the token but keeps getting the code wrong, everyone waits, and the owner gets an alert with their address. Caddy runs on its own network (pasta), which keeps each visitor's real address, and sets `X-Forwarded-For` itself, dropping any the visitor sent.
+
+Then inside:
+
 1. The container runs under a server user with no login and no privileges.
 2. Its root filesystem is read-only. All capabilities are dropped except the four needed to start and stop tools as other users.
 3. Inside, the shell, the MCP servers and the vendors' agents run as three separate users. None can read the database, the secrets or another user's home folder. The four agents share one user, so they can read each other's sign-ins. They share `/data/workspace`.
-4. Vantage's port is open on the server's loopback address only. The internet reaches it through Caddy, over HTTPS, and everything but the sign-in page needs the access token.
-5. Caddy runs in its own container, with no access to Vantage's data or secrets.
+4. Vantage's port is open on the server's loopback address only. The internet reaches it through Caddy, over HTTPS, and everything but the sign-in page needs a signed-in browser.
+5. Caddy runs in its own container, with no access to Vantage's data or secrets. Of the server's loopback ports, its network reaches Vantage's only.
+6. Passwords and tokens for alerts are stored encrypted, like API keys, and never sent back to the browser. Only the webhook's host is shown.
 
 The agent does have open internet access and can use whatever you put in its workspace. The system prompt tells it to treat web pages and files as information, which lowers the risk of prompt injection but does not remove it. Do not keep keys in the workspace.
 
@@ -153,7 +167,8 @@ The agent does have open internet access and can use whatever you put in its wor
 
 - **No spending cap by default.** Set one under Settings, Permissions, or at the vendor.
 - **A folder in the workspace can change how an agent behaves.** Claude Code and others read project settings from it. Writing such a file needs permission like anything else, but in Full access nobody is asked.
-- **No notification when a question is waiting** and the app is closed. The browser tab shows a count.
+- **Text messages through Twilio only.** Other services work through the webhook.
+- **Guessing limits are kept in memory.** A restart clears them, which only the server's owner can cause.
 - **No automatic backup.** See the README for a manual one.
 - **Memory search matches words, not meaning.** Embeddings are the next step once there are enough notes for that to matter.
 - **Schedules are intervals**, not calendar rules. A daily task drifts by an hour when the clocks change.
