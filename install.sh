@@ -9,6 +9,7 @@
 #   VANTAGE_REPO     the GitHub repository to install from
 #   VANTAGE_SOURCE   a folder with the source, in place of a download
 #   VANTAGE_IMAGE    a saved image to use, in place of building one here
+#   VANTAGE_FIREWALL "off" to leave the firewall alone, if you run your own
 set -euo pipefail
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
@@ -40,10 +41,15 @@ main() {
   fi
 
   say 'Preparing the server'
-  if ! command -v podman >/dev/null || ! command -v newuidmap >/dev/null || ! command -v openssl >/dev/null; then
+  local package missing=()
+  for package in podman passt uidmap netavark aardvark-dns curl openssl ufw unattended-upgrades; do
+    dpkg -s "$package" >/dev/null 2>&1 || missing+=("$package")
+  done
+  if [ ${#missing[@]} -gt 0 ]; then
     apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq podman passt uidmap netavark aardvark-dns curl openssl >/dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}" >/dev/null
   fi
+  harden "$domain"
   [ -x /usr/libexec/podman/quadlet ] || die "Podman $(podman --version | grep -o '[0-9.]*$') is too old. Debian 13, Ubuntu 24.04 or anything newer will do."
   id vantage >/dev/null 2>&1 || useradd --create-home --shell /usr/sbin/nologin vantage
   loginctl enable-linger vantage
@@ -90,15 +96,10 @@ WRAPPER
   put() { as-vantage tee "/home/vantage/.config/$1" >/dev/null; }
   printf 'VANTAGE_DOMAIN=%s\nVANTAGE_ORIGIN=%s\n' "$domain" "${domain:+https://$domain}" | put vantage/env
   put vantage/Caddyfile < "$source/deploy/Caddyfile"
-  put containers/systemd/vantage.network < "$source/deploy/vantage.network"
   put containers/systemd/vantage.container < "$source/deploy/vantage.container"
+  # Older versions joined Caddy and Vantage with a network of their own.
+  as-vantage rm -f /home/vantage/.config/containers/systemd/vantage.network
   if [ -n "$domain" ]; then
-    # Lets a user without root rights listen on ports 80 and 443.
-    echo 'net.ipv4.ip_unprivileged_port_start=80' > /etc/sysctl.d/90-vantage.conf
-    sysctl -q -p /etc/sysctl.d/90-vantage.conf
-    if command -v ufw >/dev/null && ufw status | grep -q '^Status: active'; then
-      ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; ufw allow 443/udp >/dev/null
-    fi
     put containers/systemd/caddy.container < "$source/deploy/caddy.container"
   else
     as-vantage systemctl --user stop caddy.service 2>/dev/null || true
@@ -134,7 +135,8 @@ WRAPPER
     fi
   fi
 
-  if [ -n "$first" ] && [ -n "$tty" ]; then as-vantage podman exec -it vantage node src/setup.ts <$tty >$tty || true; fi
+  # Free once Caddy has restarted on its new network.
+  as-vantage podman network rm vantage >/dev/null 2>&1 || true
 
   echo
   if [ -n "$domain" ]; then say "Vantage is ready at https://$domain"
@@ -143,12 +145,12 @@ WRAPPER
     echo '  ssh -N -L 8787:127.0.0.1:8787 root@<this server>'
     echo 'and go to http://127.0.0.1:8787'
   fi
-  if [ -n "$tty" ] && [ -n "$first" ]; then
-    printf 'Your access token: %s\nKeep it like a password.\n' "$(as-vantage podman exec vantage cat /run/secrets/vantage-access-token)" >$tty
-  else
-    echo 'To see the access token: as-vantage podman exec vantage cat /run/secrets/vantage-access-token'
-  fi
-  echo 'To go through the setup questions again: as-vantage podman exec -it vantage node src/setup.ts'
+  # Last, so the access token and the two-step sign-in are what stays on the screen.
+  local setup=(node src/setup.ts --credentials)
+  if [ -n "$first" ] && [ -n "$tty" ]; then setup=(node src/setup.ts); fi
+  if [ -n "$tty" ]; then as-vantage podman exec -it vantage "${setup[@]}" <$tty >$tty
+  else as-vantage podman exec vantage "${setup[@]}"
+  fi || echo 'The setup did not finish. To go on: as-vantage podman exec -it vantage node src/setup.ts'
 }
 
 # A start only counts once the health check passes.
@@ -159,6 +161,52 @@ start() {
     sleep 1
   done
   return 1
+}
+
+# Only SSH and the web get in, the kernel ignores tricks other machines can play on its network, and security
+# updates install themselves.
+harden() {
+  {
+    echo 'net.ipv4.tcp_syncookies=1'
+    local key
+    for key in net.ipv4.conf.{all,default}.{accept_redirects,send_redirects,accept_source_route} net.ipv6.conf.{all,default}.{accept_redirects,accept_source_route}; do
+      echo "$key=0"
+    done
+    echo 'net.ipv4.icmp_echo_ignore_broadcasts=1'
+    echo 'kernel.kptr_restrict=2'
+    echo 'kernel.dmesg_restrict=1'
+    # Lets a user without root rights listen on ports 80 and 443.
+    [ -z "$1" ] || echo 'net.ipv4.ip_unprivileged_port_start=80'
+  } > /etc/sysctl.d/90-vantage.conf
+  sysctl -q -e -p /etc/sysctl.d/90-vantage.conf
+  [ -f /etc/apt/apt.conf.d/20auto-upgrades ] || printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > /etc/apt/apt.conf.d/20auto-upgrades
+
+  local passwords=''
+  if sshd -T 2>/dev/null | grep -qx 'passwordauthentication yes'; then
+    passwords=1
+    echo 'SSH takes passwords here. Once you sign in with a key, turn them off with "PasswordAuthentication no" in /etc/ssh/sshd_config.'
+  fi
+  [ "${VANTAGE_FIREWALL:-on}" != off ] || return 0
+  # Every port sshd listens on, and the one this session came in through, so nobody is locked out.
+  local ports port
+  ports=$({
+    sshd -T 2>/dev/null | awk '$1 == "port" { print $2 }'
+    ss -ltnpH 2>/dev/null | awk '/"sshd"/ { sub(/.*:/, "", $4); print $4 }'
+    [ -z "${SSH_CONNECTION:-}" ] || echo "${SSH_CONNECTION##* }"
+  } | sort -un)
+  ufw default deny incoming >/dev/null
+  ufw default allow outgoing >/dev/null
+  # A password can be guessed, so then turn away an address that keeps trying. A key cannot.
+  for port in ${ports:-22}; do ufw "$([ -n "$passwords" ] && echo limit || echo allow)" "$port/tcp" comment SSH >/dev/null; done
+  if [ -n "$1" ]; then
+    for port in 80/tcp 443/tcp 443/udp; do ufw allow "$port" comment Vantage >/dev/null; done
+  fi
+  ufw --force enable >/dev/null
+  local others
+  others=$(ufw show added | grep -E '^ufw (allow|limit)' | grep -v -e "comment 'SSH'" -e "comment 'Vantage'" || true)
+  if [ -n "$others" ]; then
+    printf 'The firewall lets in SSH and the web. These rules were there before and stay:\n%s\nTo close one, run it with "ufw delete" in place of "ufw".\n' "$(sed 's/^/  /' <<<"$others")"
+  fi
 }
 
 check_domain() {

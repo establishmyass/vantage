@@ -4,7 +4,8 @@ Description=HTTPS for Vantage
 [Container]
 Image=docker.io/library/caddy:2
 ContainerName=vantage-caddy
-Network=vantage.network
+# Its own network, which keeps each visitor's address, unlike a bridge. Port 8787 in it leads to Vantage on the host.
+Network=pasta:-T,8787
 PublishPort=80:80
 PublishPort=443:443
 PublishPort=443:443/udp

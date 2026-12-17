@@ -4,5 +4,5 @@
 	# Compressing the live stream would hold its messages back.
 	@files not path /api/events
 	encode @files
-	reverse_proxy vantage:8787
+	reverse_proxy 127.0.0.1:8787
 }
