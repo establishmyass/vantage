@@ -68,9 +68,33 @@ let current = null;
 let running = false;
 let source;
 let live;
+let approvals = [];
+let tasks = [];
+let nextMode;
 const modelLists = new Map();
 
 const currentSession = () => sessions.find((session) => session.id === current);
+const readyAgents = () => state.agents.filter((agent) => agent.state === 'ready');
+const canChat = () => state.connections.length > 0 || readyAgents().length > 0;
+
+const MODES = {
+  ask: ['Ask before you go', 'Every action waits for your yes.'],
+  auto: ['Approve for me', 'A model checks each action against what you asked for. Safe ones go ahead, and you decide the rest.'],
+  full: ['Full access', 'Nothing waits. The bot still asks when a decision is yours to make.'],
+};
+
+// Times that move on by themselves
+
+function span(ms) {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  const [d, h, m] = [Math.floor(seconds / 86400), Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60];
+  return d ? `${d}d ${h}h` : h ? `${h}h ${m}m` : m ? `${m}m ${seconds % 60}s` : `${seconds}s`;
+}
+const clock = (kind, at) => el('time', { [`data-${kind}`]: at, textContent: span(kind === 'since' ? Date.now() - at : at - Date.now()) });
+setInterval(() => {
+  for (const node of document.querySelectorAll('[data-since]')) node.textContent = span(Date.now() - node.dataset.since);
+  for (const node of document.querySelectorAll('[data-until]')) node.textContent = span(node.dataset.until - Date.now());
+}, 1000);
 
 // Signing in
 
@@ -107,8 +131,13 @@ async function start() {
     openSettings('models', outcome === 'connected' ? undefined : outcome);
   }
   route();
+  renderQuota();
   loadModels();
+  checkQuota();
 }
+
+const checkQuota = () => api('POST', '/agents/check').catch(() => {});
+document.addEventListener('visibilitychange', () => { if (!document.hidden && state && $('login').hidden) checkQuota(); });
 
 // Live updates
 
@@ -133,7 +162,7 @@ function connect() {
     snapshot.messages.forEach(addMessage);
     if (snapshot.partial.thinking) addDelta({ type: 'thinking', text: snapshot.partial.thinking });
     if (snapshot.partial.text) addDelta({ type: 'text', text: snapshot.partial.text });
-    setRunning(snapshot.running);
+    setRunning(snapshot.running, snapshot.since, snapshot.status);
     $('scroller').scrollTop = $('scroller').scrollHeight;
   });
   source.addEventListener('session', (event) => {
@@ -142,8 +171,25 @@ function connect() {
       if (update.type === 'message') addMessage(update.message);
       else if (update.type === 'delta') addDelta(update.delta);
       else if (update.type === 'reset') clearLive();
-      else if (update.type === 'running') setRunning(update.running);
+      else if (update.type === 'running') setRunning(update.running, update.since);
+      else if (update.type === 'status') setRunning(running, undefined, update);
     });
+  });
+  source.addEventListener('approvals', (event) => {
+    approvals = JSON.parse(event.data);
+    renderApprovals();
+  });
+  source.addEventListener('tasks', (event) => {
+    tasks = JSON.parse(event.data);
+    renderTasks();
+  });
+  source.addEventListener('agents', (event) => {
+    const before = canChat();
+    state.agents = JSON.parse(event.data);
+    renderQuota();
+    renderModels();
+    renderAgents();
+    if (!current && before !== canChat()) showWelcome();
   });
 }
 
@@ -186,7 +232,7 @@ function addMessage({ message }) {
     if (block.type === 'text') {
       transcript.append(message.role === 'user' ? el('div', { className: 'user', textContent: block.text }) : prose(block.text));
     } else if (block.type === 'context' && !block.text.startsWith('Sent at ')) {
-      transcript.append(step(block.memoryIds ? 'Remembered' : 'Summary', '', block.text));
+      transcript.append(step(block.label ?? (block.memoryIds ? 'Remembered' : 'Summary'), block.label ? gist({ text: block.text }) : '', block.text));
     } else if (block.type === 'tool_call') {
       const row = step(block.name, gist(block.input), JSON.stringify(block.input, null, 2), 'busy');
       row.dataset.call = block.id;
@@ -198,7 +244,6 @@ function addMessage({ message }) {
       row?.append(el('pre', { textContent: block.text }));
     }
   }
-  setRunning(running);
 }
 
 function clearLive() {
@@ -209,7 +254,6 @@ function clearLive() {
 
 function addDelta({ type, text }) {
   live ??= { thought: '', said: '' };
-  $('transcript').querySelector('.working')?.remove();
   if (type === 'thinking') {
     live.thought += text;
     if (!live.thinking) $('transcript').append(live.thinking = step('Thinking', '', '', 'busy'));
@@ -234,24 +278,129 @@ function addDelta({ type, text }) {
   });
 }
 
-function setRunning(value) {
+let since;
+/** The line above the message box: working, for how long, and what it is waiting for. */
+function setRunning(value, startedAt = since, status) {
   running = value;
+  since = value ? startedAt : undefined;
   $('stop').hidden = !value;
-  const transcript = $('transcript');
-  transcript.querySelector('.working')?.remove();
-  if (value && !live && !transcript.querySelector('.step.busy')) transcript.append(el('div', { className: 'working', role: 'status', textContent: 'Working…' }));
-  if (!value) transcript.querySelectorAll('.step.busy').forEach((row) => row.classList.remove('busy'));
+  $('status').hidden = !value;
+  if (!value) $('transcript').querySelectorAll('.step.busy').forEach((row) => row.classList.remove('busy'));
+  const waiting = approvals.some((item) => item.sessionId === current);
+  $('status').classList.toggle('paused', waiting);
+  $('status').replaceChildren(...(
+    waiting ? ['Waiting for you']
+    : status?.text ? [`${status.text} Trying again in `, clock('until', status.until)]
+    : since ? ['Working for ', clock('since', since)] : ['Working']));
 }
 
 function showWelcome() {
-  const ready = state.connections.length > 0;
-  $('transcript').replaceChildren(ready
+  $('transcript').replaceChildren(canChat()
     ? el('div', { className: 'welcome' }, el('h1', { textContent: 'What are we working on?' }))
     : el('div', { className: 'welcome' },
         el('h1', { textContent: 'Connect a model to begin' }),
-        el('p', { className: 'soft', textContent: 'Use your ChatGPT plan, or an API key from Anthropic, OpenAI, xAI, Google or OpenRouter.' }),
-        el('button', { className: 'primary', textContent: 'Connect a model', onclick: () => openSettings('models') })));
+        el('p', { className: 'soft', textContent: 'Sign in with a Claude, ChatGPT, Grok or Google AI plan, or use an API key.' }),
+        el('button', { className: 'primary', type: 'button', textContent: 'Connect a model', onclick: () => openSettings('models') })));
 }
+
+// Waiting for the user. A chat shows its own questions, and the start page shows all of them.
+
+const cards = new Map();
+
+function approvalCard(item) {
+  const error = el('p', { className: 'error', role: 'alert' });
+  const answer = async (text) => {
+    error.textContent = '';
+    node.inert = true;
+    await api('POST', `/approvals/${item.id}`, { answer: text }).catch((failure) => {
+      error.textContent = failure.message;
+      node.inert = false;
+    });
+  };
+  const asksPermission = item.kind === 'permission';
+  const buttons = item.options.map((option, index) =>
+    el('button', { type: 'button', className: asksPermission && index === 0 ? 'primary' : 'secondary', textContent: option, onclick: () => answer(option) }));
+  const own = el('input', { placeholder: item.options.length ? 'Or type another answer' : 'Your answer', 'aria-label': 'Your answer' });
+  own.onkeydown = (event) => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    if (own.value.trim()) answer(own.value.trim());
+  };
+  const node = el('article', { className: 'card' },
+    el('header', {}, el('span', { textContent: asksPermission ? `${item.source} wants to use` : `${item.source} asks` }), el('a', { href: `#/c/${item.sessionId}` })),
+    el('h3', { textContent: item.title }),
+    item.detail && el('pre', { tabIndex: 0, textContent: item.detail }),
+    item.reason && el('p', { className: 'soft', textContent: item.reason }),
+    buttons.length > 0 && el('div', { className: 'actions' }, ...buttons),
+    !asksPermission && own,
+    error);
+  return node;
+}
+
+function renderApprovals() {
+  const shown = approvals.filter((item) => !current || item.sessionId === current);
+  for (const [id, node] of cards) {
+    if (shown.some((item) => item.id === id)) continue;
+    node.remove();
+    cards.delete(id);
+  }
+  // Cards already on screen stay put, so nothing moves under a finger or loses what was typed.
+  for (const item of shown) {
+    if (!cards.has(item.id)) {
+      cards.set(item.id, approvalCard(item));
+      keepAtBottom(() => $('approvals').append(cards.get(item.id)));
+    }
+    const link = cards.get(item.id).querySelector('header a');
+    link.textContent = sessions.find((session) => session.id === item.sessionId)?.title ?? '';
+    link.hidden = !!current;
+  }
+  const elsewhere = approvals.length - shown.length;
+  $('waiting').hidden = !elsewhere;
+  $('waiting').textContent = `${elsewhere} waiting for you`;
+  renderSessions();
+  if (running) setRunning(true);
+}
+
+function renderTasks() {
+  const shown = tasks.filter((task) => !current || task.sessionId === current);
+  const box = $('tasks');
+  box.hidden = !shown.length;
+  box.querySelector('summary span').textContent = shown.length === 1 ? '1 background task' : `${shown.length} background tasks`;
+  box.querySelector('ul').replaceChildren(...shown.map((task) => el('li', {},
+    el('span', { className: 'what', textContent: task.title, title: task.title }),
+    clock('since', task.startedAt),
+    el('button', { type: 'button', className: 'text-button', textContent: 'Stop', 'aria-label': `Stop ${task.title.slice(0, 80)}`, onclick: () => act(() => api('POST', `/tasks/${task.id}/stop`)) }))));
+}
+
+// Plan usage
+
+const level = (percent) => (percent >= 95 ? 'danger' : percent >= 80 ? 'high' : '');
+const bar = (label, percent) => el('progress', { className: level(percent), max: 100, value: percent, 'aria-label': label });
+
+/** The sidebar shows the limit each plan will hit first. Everything else is one click away. */
+function renderQuota() {
+  const rows = readyAgents().flatMap((agent) => {
+    const meter = agent.quota.flatMap((pool) => pool.meters).sort((a, b) => b.usedPercent - a.usedPercent)[0];
+    return meter ? [el('span', { className: 'plan' },
+      el('span', { textContent: agent.label }),
+      el('span', { className: 'soft' }, `${Math.round(meter.usedPercent)}%`, ...(meter.resetsAt ? [' · ', clock('until', meter.resetsAt)] : [])),
+      bar(`${agent.label}, ${meter.label}`, meter.usedPercent))] : [];
+  });
+  $('quota').hidden = !rows.length;
+  $('quota').replaceChildren(...rows);
+  if ($('settings').open && tab === 'usage') $('meters')?.replaceChildren(...quotaCards());
+}
+$('quota').onclick = () => openSettings('usage');
+
+const quotaCards = () => readyAgents().map((agent) => el('section', { className: 'group' },
+  el('h3', { textContent: `${agent.label} · ${agent.plan}` }),
+  ...(agent.quota.length ? agent.quota.flatMap((pool) => [
+    agent.quota.length > 1 && el('p', { textContent: pool.label }),
+    ...pool.meters.map((meter) => el('div', { className: 'plan' },
+      el('span', { textContent: meter.label }),
+      el('span', { className: 'soft' }, `${Math.round(meter.usedPercent)}% used`, ...(meter.resetsAt ? [' · resets in ', clock('until', meter.resetsAt)] : [])),
+      bar(`${agent.label}, ${meter.label}`, meter.usedPercent))),
+  ].filter(Boolean)) : [el('p', { textContent: 'It has not reported any limits.' })])));
 
 /** Runs a user action and shows any failure where the user is looking. */
 async function act(work) {
@@ -273,7 +422,8 @@ function route() {
   $('transcript').replaceChildren();
   if (!id) showWelcome();
   $('app').classList.remove('menu-open');
-  renderSessions();
+  renderApprovals();
+  renderTasks();
   connect();
   if (matchMedia('(pointer: fine)').matches) $('input').focus();
 }
@@ -289,14 +439,24 @@ function renderSessions() {
     };
     const link = el('a', { href: `#/c/${session.id}`, textContent: session.title, title: session.title });
     if (session.id === current) link.setAttribute('aria-current', 'page');
-    return el('li', { className: `${session.id === current ? 'current' : ''} ${session.running ? 'running' : ''}` }, link, remove);
+    const needed = approvals.some((item) => item.sessionId === session.id);
+    if (needed) link.append(el('span', { className: 'hidden-text', textContent: ' (waiting for you)' }));
+    return el('li', { className: `${session.id === current ? 'current' : ''} ${needed ? 'needed' : session.running ? 'running' : ''}` }, link, remove);
   }));
   const session = currentSession();
   $('title').hidden = !session;
   if (session && document.activeElement !== $('title')) $('title').value = session.title;
-  document.title = session ? `${session.title} · Vantage` : 'Vantage';
+  document.title = `${approvals.length ? `(${approvals.length}) ` : ''}${session ? `${session.title} · ` : ''}Vantage`;
+  $('mode').value = session?.mode ?? (session ? undefined : nextMode) ?? state.settings.mode;
   renderModels();
 }
+
+$('mode').replaceChildren(...Object.entries(MODES).map(([value, [textContent]]) => el('option', { value, textContent })));
+$('mode').onchange = () => {
+  const mode = $('mode').value;
+  if (current) act(() => api('PATCH', `/sessions/${current}`, { mode }));
+  else nextMode = mode;
+};
 
 $('title').onchange = () => {
   const title = $('title').value.trim();
@@ -322,42 +482,50 @@ async function loadModels() {
   renderModels();
 }
 
+const AUTO = 'auto';
+
 function renderModels() {
   const select = $('model');
   const session = currentSession();
-  const { lastConnectionId, lastModel } = state.settings;
-  const wanted = session ? [session.connectionId, session.model] : select.value ? JSON.parse(select.value) : [lastConnectionId, lastModel];
-  const groups = state.connections.map((connection) => {
-    const list = [...(modelLists.get(connection.id) ?? [])];
-    if (connection.id === wanted[0] && wanted[1] && !list.includes(wanted[1])) list.unshift(wanted[1]);
-    return el('optgroup', { label: connection.label }, ...list.map((model) => el('option', { value: JSON.stringify([connection.id, model]), textContent: model })));
-  });
-  select.replaceChildren(...groups);
-  select.hidden = !select.options.length;
-  select.value = JSON.stringify(wanted);
+  const { lastConnectionId, lastModel, auto } = state.settings;
+  const picked = session ?? { connectionId: lastConnectionId, model: lastModel, auto };
+  const groups = [
+    ...readyAgents().map((agent) => ({ id: `agent:${agent.id}`, label: agent.label, models: agent.models.length ? agent.models : [{ id: '', name: agent.label }] })),
+    ...state.connections.map(({ id, label }) => ({ id, label, models: (modelLists.get(id) ?? []).map((name) => ({ id: name, name })) })),
+  ];
+  const home = groups.find((group) => group.id === picked.connectionId);
+  if (home && !home.models.some((model) => model.id === picked.model)) home.models = [{ id: picked.model ?? '', name: picked.model || home.label }, ...home.models];
+  const using = session?.auto && home?.models.find((model) => model.id === picked.model)?.name;
+  select.replaceChildren(
+    el('option', { value: AUTO, textContent: using ? `Auto · ${using}` : 'Auto' }),
+    ...groups.map(({ id, label, models }) => el('optgroup', { label }, ...models.map((model) => el('option', { value: JSON.stringify([id, model.id]), textContent: model.name })))));
+  select.hidden = !canChat();
+  select.value = picked.auto || (!session && !home) ? AUTO : JSON.stringify([picked.connectionId, picked.model]);
   if (select.selectedIndex === -1) {
-    const suggested = new Set(state.presets.map((preset) => preset.suggestedModel));
-    const best = [...select.options].find((option) => suggested.has(option.textContent)) ?? select.options[0];
-    if (session) {
-      // Its connection was removed. Say so, and let the user choose.
-      select.prepend(el('option', { value: '', textContent: 'Choose a model', disabled: true }));
-      select.value = '';
-    } else if (best) select.value = best.value;
+    // Its connection was removed. Say so, and let the user choose.
+    select.prepend(el('option', { value: '', textContent: 'Choose a model', disabled: true }));
+    select.value = '';
   }
   updateSend();
 }
 
-$('model').onchange = () => {
+const pickedModel = () => {
+  if ($('model').value === AUTO) return { auto: true };
   const [connectionId, model] = JSON.parse($('model').value);
-  Object.assign(state.settings, { lastConnectionId: connectionId, lastModel: model });
-  if (current) act(() => api('PATCH', `/sessions/${current}`, { connectionId, model }));
+  return { connectionId, model, auto: false };
+};
+
+$('model').onchange = () => {
+  const { connectionId, model, auto } = pickedModel();
+  Object.assign(state.settings, { auto, ...(!auto && { lastConnectionId: connectionId, lastModel: model }) });
+  if (current) act(() => api('PATCH', `/sessions/${current}`, pickedModel()));
   updateSend();
 };
 
 // Composer
 
 const input = $('input');
-const updateSend = () => { $('send').disabled = !input.value.trim() || !$('model').value; };
+const updateSend = () => { $('send').disabled = !input.value.trim() || !canChat() || !$('model').value; };
 
 function fit() {
   input.style.height = 'auto';
@@ -380,10 +548,7 @@ $('composer').onsubmit = async (event) => {
   fit();
   const sent = await act(async () => {
     let id = current;
-    if (!id) {
-      const [connectionId, model] = JSON.parse($('model').value);
-      id = (await api('POST', '/sessions', { connectionId, model })).id;
-    }
+    if (!id) id = (await api('POST', '/sessions', { ...pickedModel(), mode: nextMode })).id;
     await api('POST', `/sessions/${id}/messages`, { text });
     if (id !== current) location.hash = `#/c/${id}`;
     return true;
@@ -402,6 +567,7 @@ const field = (label, control) => el('label', { className: 'stack' }, label, con
 
 const TABS = {
   models: ['Models', modelsPane],
+  permissions: ['Permissions', permissionsPane],
   behaviour: ['Behaviour', behaviourPane],
   memory: ['Memory', memoryPane],
   scheduled: ['Scheduled', scheduledPane],
@@ -472,6 +638,50 @@ async function signInWithChatGpt(connectionId) {
   address.focus();
 }
 
+/** Text from a vendor's own sign-in program, with its links made clickable. */
+const linked = (text) => text.split(/(https:\/\/[^\s"'<>]+)/).map((part, index) => (index % 2 ? el('a', { href: part, target: '_blank', rel: 'noopener noreferrer', textContent: part }) : part));
+const codes = new Map();
+
+function agentRow(agent) {
+  const error = el('p', { className: 'error', role: 'alert', textContent: agent.job ? '' : agent.error ?? '' });
+  const action = (label, name, className = 'text-button') => {
+    const button = el('button', { type: 'button', className, textContent: label });
+    button.onclick = working(button, error, () => api('POST', `/agents/${agent.id}/${name}`));
+    return button;
+  };
+  const status = { missing: 'Not installed', 'signed-out': 'Not signed in', ready: agent.models.length ? `Signed in, ${agent.models.length} models` : 'Signed in' }[agent.state];
+  const head = el('div', { className: 'row' },
+    el('div', {}, agent.label, el('p', { textContent: `${agent.plan} · ${status}` })),
+    !agent.job && el('div', { className: 'actions' },
+      ...agent.state === 'missing' ? [action('Install', 'install')]
+        : agent.state === 'signed-out' ? [action('Sign in', 'login')]
+        : [action('Check', 'check'), action('Sign in again', 'login'), action('Update', 'install')]));
+  if (!agent.job) {
+    codes.delete(agent.id);
+    return el('li', { className: 'stacked' }, head, error);
+  }
+  if (!codes.has(agent.id)) codes.set(agent.id, el('input', { autocomplete: 'off', placeholder: 'Paste the code here, if it asks for one', 'aria-label': `Code for ${agent.label}` }));
+  const code = codes.get(agent.id);
+  const send = el('button', { className: 'secondary', textContent: 'Send' });
+  const form = el('form', { className: 'inline' }, code, send);
+  form.onsubmit = working(send, error, async () => {
+    await api('POST', `/agents/${agent.id}/input`, { text: code.value });
+    code.value = '';
+  });
+  return el('li', { className: 'stacked' }, head,
+    el('pre', { className: 'output', role: 'log' }, ...linked(agent.job.output || (agent.job.kind === 'install' ? 'Installing…' : 'Starting the sign-in…'))),
+    agent.job.kind === 'login' && form,
+    el('div', { className: 'actions' }, action('Cancel', 'cancel')), error);
+}
+
+function renderAgents() {
+  const list = $('agents');
+  if (!list) return;
+  const typing = list.contains(document.activeElement) && document.activeElement.tagName === 'INPUT' ? document.activeElement : undefined;
+  list.replaceChildren(...state.agents.map(agentRow));
+  if (typing?.isConnected) typing.focus();
+}
+
 async function modelsPane() {
   const listError = el('p', { className: 'error', role: 'alert' });
   const list = el('ul', { className: 'list' }, ...state.connections.map((connection) => {
@@ -522,28 +732,57 @@ async function modelsPane() {
   });
 
   return [
+    el('section', {}, el('h3', { textContent: 'Subscriptions' }),
+      el('p', { textContent: 'Each plan runs through its maker’s own program, installed on your server and signed in by you. Vantage never reads the password or the token.' }),
+      el('ul', { className: 'list', id: 'agents' }, ...state.agents.map(agentRow))),
     ...(state.connections.length ? [el('section', {}, el('h3', { textContent: 'Connected' }), list, listError)] : []),
-    el('section', { className: 'group' }, el('h3', { textContent: 'Use your ChatGPT plan' }),
-      el('p', { textContent: 'Requests count toward your plan’s limits. No API key needed.' }),
+    el('section', { className: 'group' }, el('h3', { textContent: 'ChatGPT plan without Codex' }),
+      el('p', { textContent: 'Connects to OpenAI directly. Requests count toward your plan’s limits, which OpenAI only shows on its own site this way.' }),
       el('div', { className: 'actions' }, chatgpt), chatgptError),
     el('section', {}, el('h3', { textContent: 'Use an API key' }), form),
-    el('section', {}, el('h3', { textContent: 'Claude, Grok and Antigravity plans' }),
-      el('p', { textContent: 'These plans only work through their own command-line tools. Install one on the server and Vantage can hand it tasks. The steps are in the README.' })),
+  ];
+}
+
+/** Saves a setting the moment it changes, and says so if that fails. */
+function saver(error) {
+  return async (change) => {
+    error.textContent = '';
+    try {
+      await api('PUT', '/settings', change);
+      Object.assign(state.settings, change);
+      renderSessions();
+    } catch (failure) {
+      error.textContent = failure.message;
+    }
+  };
+}
+
+async function permissionsPane() {
+  const { settings } = state;
+  const error = el('p', { className: 'error', role: 'alert' });
+  const save = saver(error);
+  const limit = (label, key, hint) => field(label, el('input', {
+    type: 'number', min: 1, step: 1, inputMode: 'numeric', placeholder: 'No limit', value: settings[key] ?? '',
+    onchange: (event) => save({ [key]: event.target.value ? Number(event.target.value) : null }), title: hint,
+  }));
+  return [
+    el('section', { className: 'group' }, el('h3', { textContent: 'How much may it do by itself?' }),
+      ...Object.entries(MODES).map(([id, [name, about]]) => el('label', { className: 'check' },
+        el('input', { type: 'radio', name: 'mode', checked: settings.mode === id, onchange: () => save({ mode: id }) }),
+        el('div', {}, name, el('p', { textContent: about })))),
+      el('p', { textContent: 'The same rule covers the main chat and every agent it hands work to. You can set another one for a single chat next to the message box.' })),
+    el('section', { className: 'group' }, el('h3', { textContent: 'Limits' }),
+      el('p', { textContent: 'There are none unless you set one. At a limit the bot pauses and asks if it should go on.' }),
+      limit('Steps in one go', 'limitSteps', 'Model replies and tool calls since your last message'),
+      limit('Tokens in 24 hours', 'limitTokens', 'Across all chats')),
+    error,
   ];
 }
 
 async function behaviourPane() {
   const { settings } = state;
   const error = el('p', { className: 'error', role: 'alert' });
-  const save = async (change) => {
-    error.textContent = '';
-    try {
-      await api('PUT', '/settings', change);
-      Object.assign(settings, change);
-    } catch (failure) {
-      error.textContent = failure.message;
-    }
-  };
+  const save = saver(error);
   const names = { amadeus: ['Amadeus', 'Sharp, curious and dry, after the AI in Steins;Gate.'], blank: ['Blank slate', 'No preset character. One forms over time.'] };
   const personas = state.personas.map((id) => el('label', { className: 'check' },
     el('input', { type: 'radio', name: 'persona', checked: settings.persona === id, onchange: () => save({ persona: id }) }),
@@ -552,7 +791,10 @@ async function behaviourPane() {
     ...[['low', 'Low: fastest and cheapest'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high: slowest and most thorough']].map(([value, textContent]) => el('option', { value, textContent, selected: settings.effort === value })));
   return [
     el('section', { className: 'group' }, el('h3', { textContent: 'Personality' }), ...personas, el('p', { textContent: 'Applies to new chats.' })),
-    el('section', { className: 'group' }, el('h3', { textContent: 'Thinking effort' }), effort, el('p', { textContent: 'Used by models that let you choose.' })),
+    el('section', { className: 'group' }, el('h3', { textContent: 'Standing instructions' }),
+      el('textarea', { className: 'plain', value: settings.instructions, 'aria-label': 'Standing instructions', placeholder: 'What this bot is for, what matters to you, and how you like things done', onchange: (event) => save({ instructions: event.target.value }) }),
+      el('p', { textContent: 'Applies to new chats.' })),
+    el('section', { className: 'group' }, el('h3', { textContent: 'Thinking effort' }), effort, el('p', { textContent: 'Used by models that let you choose. Subscription agents use their own setting.' })),
     el('section', { className: 'group' }, el('h3', { textContent: 'Learning' }),
       el('label', { className: 'check' },
         el('input', { type: 'checkbox', checked: settings.reviewMemory, onchange: (event) => save({ reviewMemory: event.target.checked }) }),
@@ -610,10 +852,15 @@ async function pluginsPane() {
 }
 
 async function usagePane() {
+  checkQuota();
   const rows = await api('GET', '/usage');
-  if (!rows.length) return [el('p', { textContent: 'Nothing used in the last 30 days.' })];
+  const plans = [
+    el('div', { id: 'meters', className: 'meters' }, ...quotaCards()),
+    state.connections.some((connection) => connection.auth === 'chatgpt') && el('p', {}, 'Limits of the direct ChatGPT connection are ', el('a', { href: 'https://chatgpt.com/settings/usage', target: '_blank', rel: 'noopener noreferrer', textContent: 'on OpenAI’s site' }), '.'),
+  ].filter(Boolean);
+  if (!rows.length) return [...plans, el('p', { textContent: 'Nothing used in the last 30 days.' })];
   const number = (value) => value.toLocaleString();
-  return [el('section', {}, el('h3', { textContent: 'Tokens in the last 30 days' }), el('table', { className: 'usage' },
+  return [...plans, el('section', {}, el('h3', { textContent: 'Tokens in the last 30 days' }), el('table', { className: 'usage' },
     el('thead', {}, el('tr', {}, ...['Model', 'In', 'From cache', 'Out'].map((textContent) => el('th', { textContent, scope: 'col' })))),
     el('tbody', {}, ...rows.map((row) => el('tr', {}, ...[row.model, number(row.input), number(row.cached), number(row.output)].map((textContent) => el('td', { textContent })))))))];
 }

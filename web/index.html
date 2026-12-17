@@ -5,7 +5,7 @@
   <title>Vantage</title>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="dark">
-  <meta name="theme-color" content="#0b0b0c">
+  <meta name="theme-color" content="#050506">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="manifest" href="/manifest.webmanifest">
@@ -34,6 +34,7 @@
       </header>
       <ul id="sessions"></ul>
       <footer>
+        <button id="quota" class="quota" aria-label="Plan usage" hidden></button>
         <button id="open-settings" class="row-button"><svg aria-hidden="true"><use href="#i-gear"/></svg>Settings</button>
       </footer>
     </nav>
@@ -44,17 +45,28 @@
         <button id="menu" class="icon" aria-label="Show chats"><svg aria-hidden="true"><use href="#i-menu"/></svg></button>
         <input id="title" aria-label="Chat name" maxlength="120" hidden>
         <span class="grow"></span>
-        <select id="model" aria-label="Model"></select>
+        <a id="waiting" class="pill" href="#" hidden></a>
       </header>
       <div id="scroller" class="scroller">
         <div id="transcript" class="transcript" role="log" aria-label="Conversation"></div>
       </div>
       <form id="composer" class="composer">
-        <p id="offline" class="offline" role="status" hidden>Reconnecting…</p>
+        <div id="approvals" class="approvals" role="region" aria-label="Waiting for you" aria-live="polite"></div>
+        <details id="tasks" class="tasks" hidden>
+          <summary><svg aria-hidden="true"><use href="#i-chevron"/></svg><span></span></summary>
+          <ul></ul>
+        </details>
+        <p id="status" class="status" role="status" hidden></p>
+        <p id="offline" class="status" role="status" hidden>Reconnecting…</p>
         <div class="field">
           <textarea id="input" rows="1" placeholder="Message" aria-label="Message" enterkeyhint="send"></textarea>
-          <button id="stop" type="button" class="round stop" aria-label="Stop" hidden><svg aria-hidden="true"><use href="#i-stop"/></svg></button>
-          <button id="send" class="round" aria-label="Send" disabled><svg aria-hidden="true"><use href="#i-up"/></svg></button>
+          <div class="tools">
+            <select id="mode" aria-label="Permissions"></select>
+            <select id="model" aria-label="Model"></select>
+            <span class="grow"></span>
+            <button id="stop" type="button" class="round stop" aria-label="Stop" hidden><svg aria-hidden="true"><use href="#i-stop"/></svg></button>
+            <button id="send" class="round" aria-label="Send" disabled><svg aria-hidden="true"><use href="#i-up"/></svg></button>
+          </div>
         </div>
       </form>
     </section>
