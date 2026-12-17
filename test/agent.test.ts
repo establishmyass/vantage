@@ -1,18 +1,13 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test } from 'node:test';
-import { Agent } from '../src/agent.ts';
-import type { AgentEvent, Message, Protocol } from '../src/types.ts';
-import { echo, fakeModel, kernel, openStore } from './support.ts';
+import type { AgentEvent, Protocol } from '../src/types.ts';
+import { echo, fakeModel, kernel, openStore, texts } from './support.ts';
 
 const PROTOCOLS: Protocol[] = ['anthropic', 'responses', 'chat'];
 
 /** The conversation part of a request, whatever the format calls it. */
 const conversation = (body: any): any[] => body.messages ?? body.input;
-const plain = (messages: { message: Message }[]) => messages.map(({ message }) =>
-  message.role === 'notice' ? `${message.kind}!` : message.content.filter((block) => block.type !== 'context').map((block) =>
-    block.type === 'text' ? `${message.role}: ${block.text}` : block.type === 'tool_call' ? `call ${block.name}` : `result ${block.text}`).join(' | '));
-
 for (const protocol of PROTOCOLS) {
   test(`${protocol}: runs tools until the model is done, and only ever appends to the history`, async () => {
     const model = await fakeModel(protocol, [
@@ -26,7 +21,7 @@ for (const protocol of PROTOCOLS) {
 
     agent.send(session.id, 'Go');
     await agent.idle(session.id);
-    assert.deepEqual(plain(store.messages(session.id)), ['user: Go', 'call echo | call echo', 'result echo: one | result echo: two', 'assistant: All done.']);
+    assert.deepEqual(texts(store, session.id), ['user: Go', 'call echo | call echo', 'result echo: one | result echo: two', 'assistant: All done.']);
     assert.deepEqual(ran, ['one', 'two']);
 
     agent.send(session.id, 'And now?');
@@ -56,7 +51,7 @@ for (const protocol of PROTOCOLS) {
     store.updateSession(session.id, { connectionId: connect(second, other).id });
     agent.send(session.id, 'Continue');
     await agent.idle(session.id);
-    assert.equal(plain(store.messages(session.id)).at(-1), 'assistant: Second.');
+    assert.equal(texts(store, session.id).at(-1), 'assistant: Second.');
     const sent = JSON.stringify(second.requests[0]);
     assert.ok(sent.includes('echo: x') && sent.includes('First.'), 'the conversation came along');
     assert.ok(!sent.includes('signed-1'), 'the other account’s reasoning did not');
@@ -79,7 +74,7 @@ for (const protocol of PROTOCOLS) {
       agent.send(session.id, text);
       await agent.idle(session.id);
     }
-    assert.deepEqual(plain(store.messages(session.id)), [
+    assert.deepEqual(texts(store, session.id), [
       'user: One', 'assistant: Whole reply.', 'user: Two', 'refusal!', 'user: Three', 'assistant: Very long', 'limit!',
     ]);
     assert.equal(events.filter((event) => event.type === 'reset').length, 2);
@@ -95,10 +90,10 @@ test('a request that cannot succeed is shown once, and can be tried again', asyn
   agent.send(session.id, 'Hi');
   await agent.idle(session.id);
   assert.equal(model.requests.length, 1);
-  assert.deepEqual(plain(store.messages(session.id)), ['user: Hi', 'error!']);
+  assert.deepEqual(texts(store, session.id), ['user: Hi', 'error!']);
   agent.wake(session.id);
   await agent.idle(session.id);
-  assert.equal(plain(store.messages(session.id)).at(-1), 'assistant: Better.');
+  assert.equal(texts(store, session.id).at(-1), 'assistant: Better.');
   model.close();
   await close();
 });
@@ -118,7 +113,7 @@ test('bad tool calls come back to the model as errors instead of running', async
   assert.equal(results.length, 5);
   assert.ok(results.every((result) => result.isError));
   assert.deepEqual(ran, []);
-  assert.equal(plain(store.messages(session.id)).at(-1), 'assistant: Sorry.');
+  assert.equal(texts(store, session.id).at(-1), 'assistant: Sorry.');
   model.close();
   await close();
 });
@@ -135,7 +130,7 @@ test('a message sent during a run joins after the tool results', async () => {
   agent.send(session.id, 'Also this');
   finish();
   await agent.idle(session.id);
-  assert.deepEqual(plain(store.messages(session.id)), ['user: Start', 'call slow', 'result slow result', 'user: Also this', 'assistant: Got both.']);
+  assert.deepEqual(texts(store, session.id), ['user: Start', 'call slow', 'result slow result', 'user: Also this', 'assistant: Got both.']);
   model.close();
   await close();
 });
@@ -145,13 +140,13 @@ test('stopping keeps what was said and leaves the chat usable', async () => {
   const { store, agent, connect, close } = await kernel();
   const session = store.createSession(connect(model, 'responses').id, 'test-model');
   agent.send(session.id, 'Talk');
-  while (!agent.partial(session.id)?.text) await once(agent.events, 'session');
+  while (!agent.live(session.id)?.partial.text) await once(agent.events, 'session');
   agent.stop(session.id);
   await agent.idle(session.id);
-  assert.deepEqual(plain(store.messages(session.id)), ['user: Talk', 'assistant: I was saying', 'stopped!']);
+  assert.deepEqual(texts(store, session.id), ['user: Talk', 'assistant: I was saying', 'stopped!']);
   agent.send(session.id, 'Hello?');
   await agent.idle(session.id);
-  assert.equal(plain(store.messages(session.id)).at(-1), 'assistant: Yes?');
+  assert.equal(texts(store, session.id).at(-1), 'assistant: Yes?');
   model.close();
   await close();
 });
@@ -167,12 +162,12 @@ test('a run cut off by a shutdown continues after the next boot', async () => {
   await started.promise;
   await first.agent.close();
   assert.equal(store.session(session.id)!.running, true);
-  assert.deepEqual(plain(store.messages(session.id)), ['user: Work', 'call hang'], 'the open call is left for the next boot');
+  assert.deepEqual(texts(store, session.id), ['user: Work', 'call hang'], 'the open call is left for the next boot');
 
   const second = await kernel({ tools: [hang], store });
   second.agent.resume();
   await second.agent.idle(session.id);
-  const after = plain(store.messages(session.id));
+  const after = texts(store, session.id);
   assert.match(after[2]!, /^result Interrupted by a restart/);
   assert.equal(after[3], 'assistant: Recovered.');
   assert.equal(store.session(session.id)!.running, false);
@@ -181,15 +176,15 @@ test('a run cut off by a shutdown continues after the next boot', async () => {
 });
 
 test('a task that keeps dying is not restarted forever', async () => {
-  const { store, models, host, agent, close } = await kernel();
+  const { store, agent, close } = await kernel();
   const session = store.createSession('gone', 'test-model');
   store.append(session.id, { role: 'user', content: [{ type: 'text', text: 'Boom' }] });
   store.setRunning(session.id, true);
   for (let boot = 0; boot < 3; boot++) store.countResume(session.id);
-  new Agent(store, models, host).resume();
+  agent.resume();
   assert.equal(agent.isRunning(session.id), false);
   assert.equal(store.session(session.id)!.running, false);
-  assert.deepEqual(plain(store.messages(session.id)), ['user: Boom', 'error!']);
+  assert.deepEqual(texts(store, session.id), ['user: Boom', 'error!']);
   await close();
 });
 
@@ -207,7 +202,7 @@ test('a full chat is summarised once, keeps its transcript, and carries on', asy
   const fresh = JSON.stringify(model.requests[2].messages);
   assert.equal(model.requests[2].messages.length, 1);
   assert.ok(fresh.includes('SUMMARY: the user wants X') && !fresh.includes('echo: big'));
-  assert.deepEqual(plain(store.messages(session.id)).slice(0, 3), ['user: Do X', 'call echo', 'result echo: big']);
+  assert.deepEqual(texts(store, session.id).slice(0, 3), ['user: Do X', 'call echo', 'result echo: big']);
   agent.send(session.id, 'Good?');
   await agent.idle(session.id);
   assert.equal(model.requests.length, 4);
@@ -220,7 +215,7 @@ test('deleting a chat during a run ends the run quietly', async () => {
   const { store, agent, connect, close } = await kernel();
   const session = store.createSession(connect(model, 'chat').id, 'test-model');
   agent.send(session.id, 'Talk');
-  while (!agent.partial(session.id)?.text) await once(agent.events, 'session');
+  while (!agent.live(session.id)?.partial.text) await once(agent.events, 'session');
   agent.stop(session.id);
   store.deleteSession(session.id);
   await agent.idle(session.id);

@@ -34,7 +34,7 @@ export function fireDue(store: Store, now = Date.now()): string[] {
         const missed = Math.floor((now - job.nextAt) / job.everyMs);
         store.db.prepare('UPDATE jobs SET next_at = ? WHERE id = ?').run(job.nextAt + (missed + 1) * job.everyMs, job.id);
       } else cancelJob(store, job.id);
-      store.enqueue(job.sessionId, `[Scheduled task ${job.id}] ${job.prompt}`);
+      store.enqueue(job.sessionId, `[Scheduled task ${job.id}] ${job.prompt}`, 'Scheduled task');
     }
     return [...new Set(due.map((job) => job.sessionId))];
   });
@@ -50,6 +50,8 @@ export const schedule: Plugin = {
     setTools([
       {
         name: 'schedule_create',
+        safe: true,
+        chatOnly: true,
         description: 'Wake yourself up later in this chat with a prompt, once or on repeat. Use it for monitoring, reminders and recurring work. Give `at`, `every_minutes`, or both (first run at `at`, then repeating). Each run costs a model call, so use the interval the user names. If they name none, pick the longest one that still does the job.',
         input: {
           type: 'object',
@@ -75,12 +77,16 @@ export const schedule: Plugin = {
       },
       {
         name: 'schedule_list',
+        safe: true,
+        chatOnly: true,
         description: 'List every scheduled task, in all chats.',
         input: { type: 'object', additionalProperties: false, properties: {} },
         run: async () => listJobs(store).map(describe).join('\n') || 'Nothing is scheduled.',
       },
       {
         name: 'schedule_cancel',
+        safe: true,
+        chatOnly: true,
         description: 'Cancel a scheduled task by its number.',
         input: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'integer' } } },
         async run({ id }: { id: number }) {

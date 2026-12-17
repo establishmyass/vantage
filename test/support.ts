@@ -3,10 +3,14 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Agent } from '../src/agent.ts';
+import { Agent, type Timing } from '../src/agent.ts';
+import { Agents } from '../src/agents.ts';
+import { Bridge } from '../src/bridge.ts';
+import { Permissions } from '../src/permissions.ts';
 import { PluginHost, type Plugin } from '../src/plugins.ts';
 import { Models } from '../src/providers/index.ts';
 import { Store } from '../src/store.ts';
+import { Tasks } from '../src/tasks.ts';
 import type { Protocol, Tool } from '../src/types.ts';
 import { Vault } from '../src/vault.ts';
 
@@ -16,20 +20,21 @@ export const API_KEY = 'sk-test-plaintext-marker';
 type Call = { name: string; input?: unknown; rawInput?: string };
 export type Scripted = {
   text?: string; thinking?: string; calls?: Call[]; tokens?: number;
-  stop?: 'refusal' | 'length'; status?: number; cutShort?: boolean; hang?: boolean;
+  stop?: 'refusal' | 'length'; status?: number; code?: string; cutShort?: boolean; hang?: boolean;
 };
 
 /** A model server that speaks one of the three wire formats, plays back scripted replies, and keeps every request. */
 export async function fakeModel(protocol: Protocol, script: (Scripted | ((body: any) => Scripted))[]) {
   const requests: any[] = [];
   const server = createServer(async (request, response) => {
-    if (request.method === 'GET') {
+    if (request.method !== 'POST') {
       response.setHeader('content-type', 'application/json');
       return void response.end(JSON.stringify({ data: [{ id: 'test-model', type: 'model' }], has_more: false }));
     }
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk);
-    const body = JSON.parse(Buffer.concat(chunks).toString());
+    const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
+    if (request.url?.includes('count_tokens')) return void response.writeHead(200, { 'content-type': 'application/json' }).end('{"input_tokens":1}');
     requests.push(body);
     const next = script.shift() ?? { text: 'script finished' };
     play(protocol, response, typeof next === 'function' ? next(body) : next, requests.length);
@@ -38,6 +43,7 @@ export async function fakeModel(protocol: Protocol, script: (Scripted | ((body: 
   const { port } = server.address() as AddressInfo;
   return {
     requests,
+    script,
     url: `http://127.0.0.1:${port}${protocol === 'anthropic' ? '' : '/v1'}`,
     close: () => { server.closeAllConnections(); server.close(); },
   };
@@ -46,7 +52,7 @@ export async function fakeModel(protocol: Protocol, script: (Scripted | ((body: 
 function play(protocol: Protocol, response: ServerResponse, reply: Scripted, turn: number): void {
   if (reply.status) {
     response.writeHead(reply.status, { 'content-type': 'application/json' });
-    return void response.end(JSON.stringify({ type: 'error', error: { type: 'test', message: `scripted ${reply.status}` } }));
+    return void response.end(JSON.stringify({ type: 'error', error: { type: 'test', code: reply.code, message: `scripted ${reply.status}` } }));
   }
   response.writeHead(200, { 'content-type': 'text/event-stream' });
   const calls = (reply.calls ?? []).map((call, index) => ({ id: `call_${turn}_${index}`, name: call.name, json: call.rawInput ?? JSON.stringify(call.input ?? {}) }));
@@ -87,7 +93,7 @@ function play(protocol: Protocol, response: ServerResponse, reply: Scripted, tur
     finish = () => {
       send({
         type: reply.stop ? 'response.incomplete' : 'response.completed',
-        response: { status: reply.stop ? 'incomplete' : 'completed', incomplete_details, output: [], usage: { input_tokens: reply.tokens ?? 10, output_tokens: 5 } },
+        response: { status: reply.stop ? 'incomplete' : 'completed', incomplete_details, output: [], usage: { input_tokens: reply.tokens ?? 10, output_tokens: 5, total_tokens: (reply.tokens ?? 10) + 5 } },
       });
       response.end();
     };
@@ -120,24 +126,35 @@ export function openStore(dir = tempDir()): Store {
 
 export type Kernel = Awaited<ReturnType<typeof kernel>>;
 
-export async function kernel({ tools = [], plugins = [], store = openStore(), dataDir = tempDir() }: { tools?: Tool[]; plugins?: Plugin[]; store?: Store; dataDir?: string } = {}) {
-  const models = new Models(store);
-  const host = new PluginHost();
-  const agent = new Agent(store, models, host, [1, 1]);
-  const services = { dataDir, store, models, agent };
+export async function kernel({ tools = [], plugins = [], store = openStore(), dataDir = tempDir(), timing = {}, agentSpecs }: {
+  tools?: Tool[]; plugins?: (Plugin | ((host: PluginHost) => Plugin))[]; store?: Store; dataDir?: string; timing?: Partial<Timing>; agentSpecs?: ConstructorParameters<typeof Agents>[2];
+} = {}) {
+  const agents = new Agents(dataDir, store, agentSpecs);
+  const models = new Models(store, { agents });
+  const permissions = new Permissions(store);
+  const tasks = new Tasks(store);
+  const host = new PluginHost(permissions);
+  const agent = new Agent({ store, models, plugins: host, permissions, tasks, agents, bridge: new Bridge() }, { retryMs: [1], silenceMs: 60_000, ...timing });
+  const services = { dataDir, store, models, agent, permissions, tasks };
   await host.load({ name: 'test-tools', setup: ({ setTools }) => setTools(tools) }, services, true);
-  for (const plugin of plugins) await host.load(plugin, services, true);
+  for (const plugin of plugins) await host.load(typeof plugin === 'function' ? plugin(host) : plugin, services, true);
   return {
-    store, models, host, agent, services,
-    connect: (model: { url: string }, protocol: Protocol, contextLimit = 100_000) =>
-      store.addConnection({ label: 'Test', protocol, baseUrl: model.url, auth: 'key', contextLimit }, API_KEY),
-    close: async () => { await agent.close(); await host.close(); store.db.close(); },
+    store, models, host, agent, agents, permissions, tasks, services,
+    connect: (model: { url: string }, protocol: Protocol, contextLimit = 100_000, label = 'Test') =>
+      store.addConnection({ label, protocol, baseUrl: model.url, auth: 'key', contextLimit }, API_KEY),
+    close: async () => { tasks.close(); await agent.close(); await host.close(); store.db.close(); },
   };
 }
+
+/** A chat's messages as short lines, without the parts Vantage adds. */
+export const texts = (store: Store, sessionId: string): string[] => store.messages(sessionId).map(({ message }) =>
+  message.role === 'notice' ? `${message.kind}!` : message.content.filter((block) => block.type !== 'context').map((block) =>
+    block.type === 'text' ? `${message.role}: ${block.text}` : block.type === 'tool_call' ? `call ${block.name}` : `result ${block.text}`).join(' | '));
 
 export const echo = (log: string[] = []): Tool => ({
   name: 'echo',
   description: 'Say it back',
+  safe: true,
   input: { type: 'object', additionalProperties: false, required: ['value'], properties: { value: { type: 'string' } } },
   run: async ({ value }: { value: string }) => { log.push(value); return `echo: ${value}`; },
 });

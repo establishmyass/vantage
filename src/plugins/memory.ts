@@ -85,6 +85,8 @@ export function recall(store: Store, sessionId: string, text: string): ContextBl
 const memoryTools = (store: Store): Tool[] => [
   {
     name: 'memory_save',
+    safe: true,
+    chatOnly: true,
     description: 'Remember something for later conversations. One self-contained statement per call, with names and dates written out. Kinds: "profile" for who the user is and how they want things done (always shown to you), "fact" for anything else worth knowing, "lesson" for what worked or failed and why. To correct or merge old memories, list their numbers in `replaces`.',
     input: {
       type: 'object',
@@ -101,12 +103,16 @@ const memoryTools = (store: Store): Tool[] => [
   },
   {
     name: 'memory_search',
+    safe: true,
+    chatOnly: true,
     description: 'Search everything you have remembered. Related memories are shown to you automatically, so use this only when you need to look further.',
     input: { type: 'object', additionalProperties: false, required: ['query'], properties: { query: { type: 'string', minLength: 1 } } },
     run: async ({ query }: { query: string }) => searchMemories(store, query, 20).map(describe).join('\n') || 'Nothing found.',
   },
   {
     name: 'memory_forget',
+    safe: true,
+    chatOnly: true,
     description: 'Delete a memory that is wrong or no longer useful, by its number.',
     input: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'integer' } } },
     async run({ id }: { id: number }) {

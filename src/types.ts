@@ -1,8 +1,8 @@
 // The shared vocabulary. Every provider, plugin and the store speak these shapes.
 
 export type TextBlock = { type: 'text'; text: string };
-/** Added by the kernel or a plugin, not typed by the user. Sent to the model, folded away in the UI. */
-export type ContextBlock = { type: 'context'; text: string; memoryIds?: number[] };
+/** Added by the kernel or a plugin, not typed by the user. Sent to the model, folded away in the UI under `label`. */
+export type ContextBlock = { type: 'context'; text: string; label?: string; memoryIds?: number[] };
 /** `error` is set when the model produced arguments that cannot be used; such a call is never run. */
 export type ToolCall = { type: 'tool_call'; id: string; name: string; input: Record<string, unknown>; error?: string };
 export type ToolResult = { type: 'tool_result'; callId: string; text: string; isError: boolean };
@@ -18,7 +18,7 @@ export type Native = { connectionId: string; content: unknown[] };
 export type UserMessage = { role: 'user'; content: (TextBlock | ContextBlock | ToolResult)[] };
 export type AssistantMessage = { role: 'assistant'; content: (TextBlock | ToolCall)[]; native: Native };
 /** Shown to the human, never sent to a model. */
-export type Notice = { role: 'notice'; kind: 'error' | 'stopped' | 'refusal' | 'compacted' | 'limit'; text: string };
+export type Notice = { role: 'notice'; kind: 'error' | 'stopped' | 'refusal' | 'compacted' | 'limit' | 'model'; text: string };
 
 export type ModelMessage = UserMessage | AssistantMessage;
 export type Message = ModelMessage | Notice;
@@ -38,6 +38,8 @@ export type ModelRequest = {
   effort: Effort;
   sessionId: string;
   signal: AbortSignal;
+  /** Called for everything that arrives, so a connection that has gone silent can be told from a slow thinker. */
+  alive: () => void;
 };
 
 export type Delta = { type: 'text' | 'thinking'; text: string };
@@ -57,9 +59,21 @@ export interface Provider {
   models(creds: Credentials): Promise<string[]>;
 }
 
-export type ToolContext = { sessionId: string; signal: AbortSignal };
+/**
+ * `source` is who is calling, if not Vantage. `callId` is set when a restart will run the same call again if it was
+ * still waiting for the user. `waitMs` is how long the caller can hold on before work has to go to the background.
+ */
+export type ToolContext = { sessionId: string; signal: AbortSignal; source?: string; callId?: string; waitMs?: number };
 
 export interface Tool extends ToolSpec {
+  /** True when it changes nothing outside Vantage itself, so it never needs permission. */
+  safe?: boolean;
+  /** True when agents bring their own version of it, so only models used over an API are offered it. */
+  kernelOnly?: boolean;
+  /** True when it keeps to `waitMs` by itself. */
+  paced?: boolean;
+  /** True when it only makes sense with the user present, so sub-agents are not offered it. */
+  chatOnly?: boolean;
   run(input: any, context: ToolContext): Promise<string>;
 }
 
@@ -68,6 +82,10 @@ export type Session = {
   title: string;
   connectionId: string;
   model: string;
+  /** True when Vantage picks the model. Both fields above are empty until it has. */
+  auto: boolean;
+  /** This chat's own permission mode, if it differs from the default. */
+  mode: string | null;
   running: boolean;
   updatedAt: number;
 };
@@ -77,4 +95,6 @@ export type AgentEvent =
   | { type: 'delta'; delta: Delta }
   /** The in-flight reply was thrown away (a retry is starting), so clear its partial text. */
   | { type: 'reset' }
-  | { type: 'running'; running: boolean };
+  | { type: 'running'; running: boolean; since?: number }
+  /** Why a running chat is not moving, such as a busy provider. Empty once it moves again. */
+  | { type: 'status'; text: string; until?: number };

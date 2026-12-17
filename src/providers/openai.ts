@@ -1,6 +1,6 @@
 import OpenAI from 'openai';
 import type { AssistantMessage, Credentials, ModelMessage, Provider, Reply, ToolCall } from '../types.ts';
-import { ProviderError, toProviderError } from './errors.ts';
+import { OUT_OF_QUOTA, ProviderError, toProviderError } from './errors.ts';
 
 type Item = OpenAI.Responses.ResponseInputItem;
 type ChatMessage = OpenAI.Chat.ChatCompletionMessageParam;
@@ -80,6 +80,7 @@ export const responses: Provider = {
       );
       const items: OpenAI.Responses.ResponseOutputItem[] = [];
       for await (const event of stream) {
+        request.alive();
         if (event.type === 'response.output_text.delta') onDelta({ type: 'text', text: event.delta });
         else if (event.type === 'response.reasoning_summary_text.delta' || event.type === 'response.reasoning_text.delta') {
           onDelta({ type: 'thinking', text: event.delta });
@@ -88,7 +89,8 @@ export const responses: Provider = {
           return responsesReply(event.response, items, creds.id);
         } else if (event.type === 'response.failed') {
           const failure = event.response.error;
-          throw new ProviderError(failure?.message ?? 'The model request failed.', /server_error|rate_limit|unavailable/.test(failure?.code ?? ''));
+          const quota = OUT_OF_QUOTA.has(failure?.code ?? '');
+          throw new ProviderError(failure?.message ?? 'The model request failed.', !quota && /server_error|rate_limit|unavailable/.test(failure?.code ?? ''), undefined, quota);
         } else if (event.type === 'error') throw new ProviderError(event.message, true);
       }
       throw new ProviderError('The model stream ended before the reply was complete.', true);
@@ -172,6 +174,7 @@ export const chat: Provider = {
       let usage: Reply['usage'] = { input: 0, output: 0, cached: 0 };
       const calls: PartialCall[] = [];
       for await (const chunk of stream) {
+        request.alive();
         if (chunk.usage) {
           usage = {
             input: chunk.usage.prompt_tokens,

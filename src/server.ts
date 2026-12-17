@@ -4,8 +4,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createRequire } from 'node:module';
 import { dirname, extname, join } from 'node:path';
 import type { Agent } from './agent.ts';
+import type { Agents } from './agents.ts';
 import type { Config } from './config.ts';
 import { errorText, log } from './log.ts';
+import { MODES, type Permissions } from './permissions.ts';
 import { PERSONAS, persona } from './persona.ts';
 import type { PluginHost } from './plugins.ts';
 import type { McpPlugin } from './plugins/mcp.ts';
@@ -13,6 +15,7 @@ import { forgetMemory, listMemories } from './plugins/memory.ts';
 import { cancelJob, listJobs } from './plugins/schedule.ts';
 import { PRESETS, type Models } from './providers/index.ts';
 import type { Store } from './store.ts';
+import type { Tasks } from './tasks.ts';
 import type { AgentEvent, Protocol } from './types.ts';
 
 const COOKIE = 'vantage_login';
@@ -88,10 +91,21 @@ function oneOf<T extends string>(value: string, allowed: readonly T[], name: str
   return value as T;
 }
 
-export type Services = { config: Config; store: Store; models: Models; agent: Agent; plugins: PluginHost; mcp: McpPlugin };
+/** A limit the user may set. Empty or zero means there is none. */
+function limit(body: Record<string, unknown>, key: string): string | undefined {
+  if (body[key] === undefined) return undefined;
+  const value = Number(body[key] ?? 0);
+  if (!Number.isInteger(value) || value < 0) throw new HttpError(400, 'A limit must be a whole number. Leave it empty for none.');
+  return String(value);
+}
+
+export type Services = {
+  config: Config; store: Store; models: Models; agent: Agent; agents: Agents;
+  permissions: Permissions; tasks: Tasks; plugins: PluginHost; mcp: McpPlugin;
+};
 type Route = (context: { params: string[]; body: Record<string, unknown>; request: IncomingMessage }) => unknown;
 
-export function createHttpServer({ config, store, models, agent, plugins, mcp }: Services): Server {
+export function createHttpServer({ config, store, models, agent, agents, permissions, tasks, plugins, mcp }: Services): Server {
   const accessHash = sha256(config.accessToken);
   const streams = new Set<ServerResponse>();
 
@@ -112,16 +126,36 @@ export function createHttpServer({ config, store, models, agent, plugins, mcp }:
     return session;
   };
 
+  /** Which model and permission mode a chat should use, remembered as the starting point for the next one. */
+  const chosen = (body: Record<string, unknown>) => {
+    const connectionId = optionalText(body, 'connectionId');
+    const mode = optionalText(body, 'mode');
+    // An agent may offer a single model without a name.
+    const model = typeof body.model === 'string' ? body.model.trim() : undefined;
+    const auto = typeof body.auto === 'boolean' ? body.auto : connectionId ? false : undefined;
+    if (connectionId && !models.exists(connectionId)) throw new HttpError(400, 'That model connection no longer exists.');
+    if (auto !== undefined) store.setSetting('auto_model', auto ? 'on' : 'off');
+    if (connectionId) store.setSetting('last_connection', connectionId);
+    if (connectionId && model !== undefined) store.setSetting('last_model', model);
+    return { connectionId, model, auto, mode: mode && oneOf(mode, MODES, 'mode') };
+  };
+
   const state = () => ({
     connections: store.connections(),
+    agents: agents.states(),
     presets: PRESETS,
     personas: Object.keys(PERSONAS),
     settings: {
+      mode: MODES.find((mode) => mode === store.setting('mode')) ?? 'full',
       persona: persona(store),
+      instructions: store.setting('instructions') ?? '',
+      limitSteps: store.limit('steps') ?? null,
+      limitTokens: store.limit('tokens') ?? null,
       effort: store.setting('effort') ?? 'high',
       reviewMemory: store.setting('review_memory') !== 'off',
       lastConnectionId: store.setting('last_connection'),
       lastModel: store.setting('last_model'),
+      auto: store.setting('auto_model') !== 'off',
     },
   });
 
@@ -129,27 +163,24 @@ export function createHttpServer({ config, store, models, agent, plugins, mcp }:
     ['GET', /^\/api\/state$/, state],
 
     ['POST', /^\/api\/sessions$/, ({ body }) => {
-      const connectionId = text(body, 'connectionId');
-      const model = text(body, 'model');
-      if (!store.connection(connectionId)) throw new HttpError(400, 'That model connection no longer exists.');
-      store.setSetting('last_connection', connectionId);
-      store.setSetting('last_model', model);
-      const session = store.createSession(connectionId, model);
+      const { connectionId = '', model = '', auto, mode } = chosen(body);
+      if (!auto && !connectionId) throw new HttpError(400, 'Pick a model first.');
+      const session = store.createSession(auto ? '' : connectionId, auto ? '' : model, { auto, mode });
       agent.events.emit('sessions');
       return session;
     }],
     ['PATCH', /^\/api\/sessions\/([\w-]+)$/, ({ params: [id], body }) => {
       requireSession(id!);
-      const change = { title: optionalText(body, 'title'), connectionId: optionalText(body, 'connectionId'), model: optionalText(body, 'model') };
-      if (change.connectionId && !store.connection(change.connectionId)) throw new HttpError(400, 'That model connection no longer exists.');
-      store.updateSession(id!, change);
-      if (change.connectionId) store.setSetting('last_connection', change.connectionId);
-      if (change.model) store.setSetting('last_model', change.model);
+      const { mode, ...change } = chosen(body);
+      store.updateSession(id!, { ...change, title: optionalText(body, 'title') });
+      if (mode) permissions.setMode(id!, mode);
       agent.events.emit('sessions');
     }],
-    ['DELETE', /^\/api\/sessions\/([\w-]+)$/, ({ params: [id] }) => {
-      agent.stop(id!);
+    ['DELETE', /^\/api\/sessions\/([\w-]+)$/, async ({ params: [id] }) => {
+      void agent.forget(id!);
       store.deleteSession(id!);
+      permissions.events.emit('changed');
+      tasks.events.emit('changed');
       agent.events.emit('sessions');
     }],
     ['POST', /^\/api\/sessions\/([\w-]+)\/messages$/, ({ params: [id], body }) => {
@@ -158,9 +189,28 @@ export function createHttpServer({ config, store, models, agent, plugins, mcp }:
     }],
     ['POST', /^\/api\/sessions\/([\w-]+)\/retry$/, ({ params: [id] }) => {
       requireSession(id!);
-      agent.wake(id!);
+      agent.wake(id!, true);
     }],
     ['POST', /^\/api\/sessions\/([\w-]+)\/stop$/, ({ params: [id] }) => agent.stop(id!)],
+
+    ['POST', /^\/api\/approvals\/([\w.:-]+)$/, ({ params: [id], body }) => {
+      const answer = text(body, 'answer');
+      try {
+        permissions.answer(id!, answer);
+      } catch (error) {
+        throw new HttpError(409, errorText(error));
+      }
+    }],
+    ['POST', /^\/api\/tasks\/(\d+)\/stop$/, ({ params: [id] }) => tasks.stop(Number(id))],
+
+    ['POST', /^\/api\/agents\/check$/, () => void agents.states().forEach(({ id }) => void agents.refresh(id))],
+    ['POST', /^\/api\/agents\/(\w+)\/(check|install|login|input|cancel)$/, async ({ params: [id, action], body }) => {
+      if (!agents.states().some((state) => state.id === id)) throw new HttpError(404, 'There is no such agent.');
+      if (action === 'check') await agents.check(id!, true);
+      else if (action === 'cancel') agents.stopJob(id!);
+      else if (action === 'input') agents.typeInto(id!, text(body, 'text'));
+      else agents.startJob(id!, action as 'install' | 'login');
+    }],
 
     ['POST', /^\/api\/connections$/, async ({ body }) => {
       const preset = PRESETS.find((item) => item.id === body.preset);
@@ -203,6 +253,13 @@ export function createHttpServer({ config, store, models, agent, plugins, mcp }:
       const chosenPersona = optionalText(body, 'persona');
       const effort = optionalText(body, 'effort');
       const timezone = optionalText(body, 'timezone');
+      const mode = optionalText(body, 'mode');
+      const steps = limit(body, 'limitSteps');
+      const tokens = limit(body, 'limitTokens');
+      if (mode) store.setSetting('mode', oneOf(mode, MODES, 'mode'));
+      if (steps !== undefined) store.setSetting('limit_steps', steps);
+      if (tokens !== undefined) store.setSetting('limit_tokens', tokens);
+      if (typeof body.instructions === 'string') store.setSetting('instructions', body.instructions.trim().slice(0, 20_000));
       if (chosenPersona) store.setSetting('persona', oneOf(chosenPersona, Object.keys(PERSONAS), 'persona'));
       if (effort) store.setSetting('effort', oneOf(effort, ['low', 'medium', 'high', 'xhigh'], 'effort'));
       if (typeof body.reviewMemory === 'boolean') store.setSetting('review_memory', body.reviewMemory ? 'on' : 'off');
@@ -230,14 +287,19 @@ export function createHttpServer({ config, store, models, agent, plugins, mcp }:
     const send = (event: string, data: unknown) => response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     const onSession = (id: string, event: AgentEvent) => { if (id === sessionId) send('session', event); };
     const onSessions = () => send('sessions', store.sessions());
-    onSessions();
+    const onApprovals = () => send('approvals', permissions.waiting());
+    const onTasks = () => send('tasks', tasks.running());
+    const onAgents = () => send('agents', agents.states());
+    for (const start of [onSessions, onApprovals, onTasks, onAgents]) start();
     if (sessionId) {
-      send('snapshot', {
-        sessionId, messages: store.messages(sessionId), running: agent.isRunning(sessionId), partial: agent.partial(sessionId) ?? { text: '', thinking: '' },
-      });
+      const { partial, status, since } = agent.live(sessionId) ?? { partial: { text: '', thinking: '' }, status: { text: '' } };
+      send('snapshot', { sessionId, messages: store.messages(sessionId), running: agent.isRunning(sessionId), partial, status, since });
       agent.events.on('session', onSession);
     }
     agent.events.on('sessions', onSessions);
+    permissions.events.on('changed', onApprovals);
+    tasks.events.on('changed', onTasks);
+    agents.events.on('changed', onAgents);
     const heartbeat = setInterval(() => response.write(': \n\n'), 20_000);
     streams.add(response);
     response.on('close', () => {
@@ -245,6 +307,9 @@ export function createHttpServer({ config, store, models, agent, plugins, mcp }:
       streams.delete(response);
       agent.events.off('session', onSession);
       agent.events.off('sessions', onSessions);
+      permissions.events.off('changed', onApprovals);
+      tasks.events.off('changed', onTasks);
+      agents.events.off('changed', onAgents);
     });
   }
 

@@ -41,7 +41,7 @@ test('the memory review sees the conversation but never tool output', async (t) 
     { calls: [{ name: 'memory_save', input: { kind: 'profile', content: 'The user is called Okabe' } }] }, { text: 'done' },
   ]);
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
-  const { store, agent, connect, close } = await kernel({ tools: [echo()], plugins: [memory] });
+  const { store, agent, services, connect, close } = await kernel({ tools: [echo()], plugins: [memory] });
   t.mock.timers.reset();
   const session = store.createSession(connect(model, 'anthropic').id, 'test-model');
   agent.send(session.id, 'I am Okabe. Anything new?');
@@ -51,7 +51,7 @@ test('the memory review sees the conversation but never tool output', async (t) 
   // Load a second copy whose timer fires at once, to run the review without waiting.
   let review: () => unknown = () => {};
   await memory.setup({
-    dataDir: '', store, agent, models: undefined as never, setTools: () => {}, onUserMessage: () => {}, onClose: () => {}, setNote: () => {},
+    ...services, setTools: () => {}, onUserMessage: () => {}, onClose: () => {}, setNote: () => {},
     every: (_, work) => { review = work; },
   });
   await review();
@@ -137,10 +137,6 @@ test('the agent’s shell works in its folder and cannot reach the kernel’s se
   assert.match((await sh('exit 3')).text, /exit code 3/);
   assert.match((await sh('head -c 200000 /dev/zero | tr "\\0" x')).text, /characters left out/);
 
-  const slow = Date.now();
-  const timedOut = await sh('sleep 60 & sleep 60', { timeout_seconds: 1 });
-  assert.ok(timedOut.isError && /Timed out/.test(timedOut.text));
-  assert.ok(Date.now() - slow < 5000);
   const background = Date.now();
   await sh('nohup sleep 30 >/dev/null 2>&1 & echo started');
   assert.ok(Date.now() - background < 3000, 'a background process does not hold up the call');

@@ -4,8 +4,10 @@ import { pathToFileURL } from 'node:url';
 import { Ajv2020, type ValidateFunction } from 'ajv/dist/2020.js';
 import type { Agent } from './agent.ts';
 import { errorText, log } from './log.ts';
+import type { Permissions } from './permissions.ts';
 import type { Models } from './providers/index.ts';
 import type { Store } from './store.ts';
+import type { Tasks } from './tasks.ts';
 import type { ContextBlock, Tool, ToolCall, ToolContext, ToolResult, ToolSpec } from './types.ts';
 
 /** What every plugin gets. Built-in plugins use exactly this, so an installed one can do anything they can. */
@@ -14,6 +16,8 @@ export interface PluginContext {
   readonly store: Store;
   readonly models: Models;
   readonly agent: Agent;
+  readonly permissions: Permissions;
+  readonly tasks: Tasks;
   /** Declares all of this plugin's tools. Call again to replace them. New chats see the new set. */
   setTools(tools: Tool[]): void;
   /** Adds background to each user message before the model sees it. Runs inside a transaction, so keep it quick. */
@@ -42,7 +46,16 @@ export function clip(text: string, max = MAX_OUTPUT): string {
   return `${text.slice(0, head)}\n\n[… ${text.length - max} characters left out …]\n\n${text.slice(head - max)}`;
 }
 
+export type Services = Pick<PluginContext, 'dataDir' | 'store' | 'models' | 'agent' | 'permissions' | 'tasks'>;
+
+/** What a person needs to see to judge a call: the command itself if that is all there is, or every argument. */
+function spellOut(input: Record<string, unknown>): string {
+  const values = Object.values(input);
+  return values.length === 1 && typeof values[0] === 'string' ? values[0] : JSON.stringify(input, null, 2);
+}
+
 export class PluginHost {
+  #permissions: Permissions;
   #loaded = new Map<string, Loaded>();
   #validators = new WeakMap<Tool, ValidateFunction | undefined>();
   #contributors: ((sessionId: string, text: string) => ContextBlock | undefined)[] = [];
@@ -51,8 +64,12 @@ export class PluginHost {
   #ajv = new Ajv2020({ strict: false, allErrors: true, validateFormats: false });
   #closed = false;
 
+  constructor(permissions: Permissions) {
+    this.#permissions = permissions;
+  }
+
   /** A plugin that fails to start is reported and skipped. The rest of the system keeps running. */
-  async load(plugin: Plugin, services: Pick<PluginContext, 'dataDir' | 'store' | 'models' | 'agent'>, builtIn: boolean): Promise<void> {
+  async load(plugin: Plugin, services: Services, builtIn: boolean): Promise<void> {
     const entry: Loaded = { name: plugin.name, builtIn, tools: [] };
     if (this.#loaded.has(entry.name)) throw new Error(`Two plugins are named "${entry.name}"`);
     this.#loaded.set(entry.name, entry);
@@ -74,7 +91,7 @@ export class PluginHost {
   }
 
   /** Installed plugins are folders holding an index.ts or index.js that default-exports a Plugin. */
-  async loadInstalled(dir: string, services: Parameters<PluginHost['load']>[1]): Promise<void> {
+  async loadInstalled(dir: string, services: Services): Promise<void> {
     if (!existsSync(dir)) return;
     for (const folder of readdirSync(dir, { withFileTypes: true }).filter((item) => item.isDirectory())) {
       const file = ['index.ts', 'index.js'].map((name) => join(dir, folder.name, name)).find(existsSync);
@@ -123,11 +140,11 @@ export class PluginHost {
 
   /** Sorted, so the same tools always make the same prompt prefix and providers can cache it. */
   specs(): ToolSpec[] {
-    return this.#tools().map(({ name, description, input }) => ({ name, description, input }))
+    return this.tools().map(({ name, description, input }) => ({ name, description, input }))
       .sort((a, b) => (a.name < b.name ? -1 : 1));
   }
 
-  #tools(): Tool[] {
+  tools(): Tool[] {
     return [...this.#loaded.values()].flatMap((entry) => entry.tools);
   }
 
@@ -143,15 +160,23 @@ export class PluginHost {
   }
 
   /** Never throws: whatever goes wrong becomes a result the model can read and react to. */
-  async run(call: ToolCall, context: ToolContext, tools = this.#tools()): Promise<ToolResult> {
+  async run(call: ToolCall, context: ToolContext, tools = this.tools()): Promise<ToolResult> {
     const result = (text: string, isError: boolean): ToolResult => ({ type: 'tool_result', callId: call.id, text: clip(text) || '(no output)', isError });
     if (call.error) return result(call.error, true);
     const tool = tools.find((candidate) => candidate.name === call.name);
     if (!tool) return result(`There is no tool named "${call.name}" any more.`, true);
     const problem = this.#problem(tool, call.input);
     if (problem) return result(`Invalid arguments: ${problem}`, true);
-    const started = Date.now();
+    let started = Date.now();
     try {
+      if (!tool.safe) {
+        const { sessionId, signal, callId } = context;
+        const verdict = await this.#permissions.allow({
+          sessionId, signal, source: context.source ?? 'Vantage', title: tool.name, detail: spellOut(call.input), scope: tool.name, id: callId,
+        });
+        if (!verdict.allowed) return result(verdict.reason, true);
+      }
+      started = Date.now();
       const text = await tool.run(call.input, context);
       log('info', 'tool.done', { tool: call.name, session: context.sessionId, ms: Date.now() - started });
       return result(text, false);

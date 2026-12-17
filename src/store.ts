@@ -58,6 +58,12 @@ const MIGRATIONS = [
   CREATE TABLE secrets (key TEXT PRIMARY KEY, value BLOB NOT NULL) STRICT;
   CREATE TABLE logins (hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL) STRICT;
   `,
+  `
+  ALTER TABLE sessions ADD COLUMN auto INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE sessions ADD COLUMN mode TEXT;
+  ALTER TABLE sessions ADD COLUMN agent_session TEXT;
+  ALTER TABLE inbox ADD COLUMN label TEXT;
+  `,
 ];
 
 export type Connection = {
@@ -72,8 +78,11 @@ export type Connection = {
 /** What a session's requests start with. Frozen per context window: see ARCHITECTURE.md, "Append-only history". */
 export type Prefix = { system: string; tools: ToolSpec[] };
 
+/** The conversation an agent keeps on its side, and the last of our messages it knows about. */
+export type AgentSession = { agent: string; id: string; seen: number };
+
 type SessionRow = {
-  id: string; title: string; connection_id: string; model: string; running: number; updated_at: number;
+  id: string; title: string; connection_id: string; model: string; auto: number; mode: string | null; running: number; updated_at: number;
 };
 
 const toSession = (row: SessionRow): Session => ({
@@ -81,12 +90,14 @@ const toSession = (row: SessionRow): Session => ({
   title: row.title,
   connectionId: row.connection_id,
   model: row.model,
+  auto: row.auto === 1,
+  mode: row.mode,
   running: row.running === 1,
   updatedAt: row.updated_at,
 });
 
 const CONNECTION_COLUMNS = 'id, label, protocol, base_url AS baseUrl, auth, context_limit AS contextLimit';
-const SESSION_COLUMNS = 'id, title, connection_id, model, running, updated_at';
+const SESSION_COLUMNS = 'id, title, connection_id, model, auto, mode, running, updated_at';
 
 export class Store {
   readonly db: DatabaseSync;
@@ -99,12 +110,14 @@ export class Store {
     this.migrate('main', MIGRATIONS);
   }
 
-  /** Runs a component's migrations once each. Plugins use this to own their tables. */
+  /**
+   * Runs a component's migrations once each. Plugins use this to own their tables. A migration may only add things:
+   * when an upgrade fails, the previous version has to run on the database the new one left behind.
+   */
   migrate(component: string, migrations: string[]): void {
     this.db.exec('CREATE TABLE IF NOT EXISTS migrations (component TEXT PRIMARY KEY, applied INTEGER NOT NULL) STRICT');
     const row = this.db.prepare('SELECT applied FROM migrations WHERE component = ?').get(component);
     const applied = Number(row?.applied ?? 0);
-    if (applied > migrations.length) throw new Error(`Database is newer than this build (${component} v${applied})`);
     migrations.slice(applied).forEach((sql, index) => {
       this.transaction(() => {
         this.db.exec(sql);
@@ -170,18 +183,19 @@ export class Store {
     return row && toSession(row);
   }
 
-  createSession(connectionId: string, model: string, title = 'New chat'): Session {
+  createSession(connectionId: string, model: string, { title = 'New chat', auto = false, mode }: { title?: string; auto?: boolean; mode?: string } = {}): Session {
     const id = randomUUID();
     this.db
-      .prepare('INSERT INTO sessions (id, title, connection_id, model, updated_at) VALUES (?, ?, ?, ?, ?)')
-      .run(id, title, connectionId, model, Date.now());
+      .prepare('INSERT INTO sessions (id, title, connection_id, model, auto, mode, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(id, title, connectionId, model, Number(auto), mode ?? null, Date.now());
     return this.session(id)!;
   }
 
-  updateSession(id: string, change: { title?: string; connectionId?: string; model?: string }): void {
+  updateSession(id: string, change: { title?: string; connectionId?: string; model?: string; auto?: boolean; mode?: string }): void {
     this.db
-      .prepare('UPDATE sessions SET title = coalesce(?, title), connection_id = coalesce(?, connection_id), model = coalesce(?, model) WHERE id = ?')
-      .run(change.title ?? null, change.connectionId ?? null, change.model ?? null, id);
+      .prepare(`UPDATE sessions SET title = coalesce(?, title), connection_id = coalesce(?, connection_id), model = coalesce(?, model),
+        auto = coalesce(?, auto), mode = coalesce(?, mode) WHERE id = ?`)
+      .run(change.title ?? null, change.connectionId ?? null, change.model ?? null, change.auto === undefined ? null : Number(change.auto), change.mode ?? null, id);
   }
 
   deleteSession(id: string): void {
@@ -196,6 +210,20 @@ export class Store {
   /** Counts boot-time resumes since the run last finished, so a run that kills the process cannot loop forever. */
   countResume(id: string): number {
     return Number(this.db.prepare('UPDATE sessions SET resumes = resumes + 1 WHERE id = ? RETURNING resumes').get(id)?.resumes);
+  }
+
+  /** The run got somewhere, so earlier restarts no longer count against it. */
+  clearResumes(id: string): void {
+    this.db.prepare('UPDATE sessions SET resumes = 0 WHERE id = ?').run(id);
+  }
+
+  agentSession(id: string): AgentSession | undefined {
+    const row = this.db.prepare('SELECT agent_session FROM sessions WHERE id = ?').get(id) as { agent_session: string | null } | undefined;
+    return row?.agent_session ? JSON.parse(row.agent_session) : undefined;
+  }
+
+  setAgentSession(id: string, value: AgentSession | null): void {
+    this.db.prepare('UPDATE sessions SET agent_session = ? WHERE id = ?').run(value && JSON.stringify(value), id);
   }
 
   prefix(id: string): Prefix | undefined {
@@ -250,22 +278,23 @@ export class Store {
 
   // The inbox holds user input until the run reaches a point where it can legally join the history.
 
-  enqueue(sessionId: string, text: string): void {
-    this.db.prepare('INSERT INTO inbox (session_id, text) VALUES (?, ?)').run(sessionId, text);
+  /** `label` marks input that came from Vantage itself, such as a scheduled task, and not from the user's keyboard. */
+  enqueue(sessionId: string, text: string, label?: string): void {
+    this.db.prepare('INSERT INTO inbox (session_id, text, label) VALUES (?, ?, ?)').run(sessionId, text, label ?? null);
   }
 
-  inbox(sessionId: string): { id: number; text: string }[] {
-    return this.db.prepare('SELECT id, text FROM inbox WHERE session_id = ? ORDER BY id').all(sessionId) as { id: number; text: string }[];
+  inbox(sessionId: string): { id: number; text: string; label: string | null }[] {
+    return this.db.prepare('SELECT id, text, label FROM inbox WHERE session_id = ? ORDER BY id').all(sessionId) as { id: number; text: string; label: string | null }[];
   }
 
   dequeue(id: number): void {
     this.db.prepare('DELETE FROM inbox WHERE id = ?').run(id);
   }
 
-  sessionsWithWork(): string[] {
+  sessionsWithWork(): { id: string; running: boolean }[] {
     return (this.db
-      .prepare('SELECT id FROM sessions WHERE running = 1 OR id IN (SELECT session_id FROM inbox)')
-      .all() as { id: string }[]).map((row) => row.id);
+      .prepare('SELECT id, running FROM sessions WHERE running = 1 OR id IN (SELECT session_id FROM inbox)')
+      .all() as { id: string; running: number }[]).map((row) => ({ id: row.id, running: row.running === 1 }));
   }
 
   recordUsage(sessionId: string, model: string, usage: Usage): void {
@@ -275,6 +304,10 @@ export class Store {
 
   setContextTokens(sessionId: string, usage: Usage): void {
     this.db.prepare('UPDATE sessions SET context_tokens = ? WHERE id = ?').run(usage.input + usage.output, sessionId);
+  }
+
+  tokensSince(at: number): number {
+    return Number(this.db.prepare('SELECT coalesce(sum(input + output - cached), 0) AS total FROM usage WHERE at >= ?').get(at)!.total);
   }
 
   usageSince(at: number): { model: string; input: number; output: number; cached: number }[] {
@@ -291,6 +324,11 @@ export class Store {
 
   setSetting(key: string, value: string): void {
     this.db.prepare('INSERT OR REPLACE INTO settings VALUES (?, ?)').run(key, value);
+  }
+
+  /** A limit the user set, or undefined, which means there is none. */
+  limit(name: 'steps' | 'tokens'): number | undefined {
+    return Number(this.setting(`limit_${name}`)) || undefined;
   }
 
   secret(key: string): string | undefined {

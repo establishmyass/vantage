@@ -55,21 +55,21 @@ export function launch(dataDir: string, user: User, command: string[], extraEnv:
   };
 }
 
-export type Outcome = { output: string; code: number | null; timedOut: boolean };
+export type Outcome = { output: string; code: number | null };
 
 /** Keeps memory flat when a command prints without end. */
 const MAX_CAPTURE = 1_000_000;
 
-/** Runs a command to completion. Stopping or timing out kills everything it started. */
-export function run({ file, args, env, cwd }: Launch, { signal, timeoutMs }: { signal: AbortSignal; timeoutMs: number }): Promise<Outcome> {
+/** Runs a command for as long as it takes. Aborting kills everything it started. */
+export function run({ file, args, env, cwd }: Launch, { signal, onOutput }: { signal: AbortSignal; onOutput?: (soFar: string) => void }): Promise<Outcome> {
   return new Promise((resolve, reject) => {
     signal.throwIfAborted();
     const child = spawn(file, args, { env, cwd, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = '';
-    let timedOut = false;
     const collect = (chunk: string) => {
       output += chunk;
       if (output.length > MAX_CAPTURE) output = `${output.slice(0, MAX_CAPTURE / 4)}\n[…]\n${output.slice(-MAX_CAPTURE / 2)}`;
+      onOutput?.(output);
     };
     child.stdout.setEncoding('utf8').on('data', collect);
     child.stderr.setEncoding('utf8').on('data', collect);
@@ -80,21 +80,16 @@ export function run({ file, args, env, cwd }: Launch, { signal, timeoutMs }: { s
         // Already gone.
       }
     };
-    const timer = setTimeout(() => { timedOut = true; kill(); }, timeoutMs);
     signal.addEventListener('abort', kill, { once: true });
-    const finish = () => {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', kill);
-    };
-    child.on('error', (error) => { finish(); reject(error); });
+    child.on('error', (error) => { signal.removeEventListener('abort', kill); reject(error); });
     // 'exit', not 'close': a server left running in the background keeps the pipes open, and that is allowed.
     child.on('exit', (code) => {
-      finish();
+      signal.removeEventListener('abort', kill);
       setTimeout(() => {
         child.stdout.destroy();
         child.stderr.destroy();
-        if (signal.aborted) reject(new Error('Stopped by the user.'));
-        else resolve({ output: output.trimEnd(), code, timedOut });
+        if (signal.aborted) reject(new Error(signal.reason?.name === 'TimeoutError' ? 'It took too long.' : 'Stopped by the user.'));
+        else resolve({ output: output.trimEnd(), code });
       }, 50);
     });
   });

@@ -66,6 +66,7 @@ export const anthropic: Provider = {
         },
         { signal: request.signal },
       );
+      stream.on('streamEvent', request.alive);
       stream.on('text', (text) => onDelta({ type: 'text', text }));
       stream.on('thinking', (text) => onDelta({ type: 'thinking', text }));
       return toReply(await stream.finalMessage(), creds.id);

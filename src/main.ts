@@ -1,8 +1,13 @@
 import { join } from 'node:path';
+import { Agent as Dispatcher, setGlobalDispatcher } from 'undici';
 import { Agent } from './agent.ts';
+import { Agents } from './agents.ts';
+import { Bridge } from './bridge.ts';
 import { loadConfig } from './config.ts';
 import { log } from './log.ts';
+import { Permissions } from './permissions.ts';
 import { PluginHost } from './plugins.ts';
+import { control } from './plugins/control.ts';
 import { delegate } from './plugins/delegate.ts';
 import { McpPlugin } from './plugins/mcp.ts';
 import { memory } from './plugins/memory.ts';
@@ -12,21 +17,31 @@ import { Models } from './providers/index.ts';
 import { prepareFolders } from './sandbox.ts';
 import { createHttpServer } from './server.ts';
 import { Store } from './store.ts';
+import { Tasks } from './tasks.ts';
 import { Vault } from './vault.ts';
+
+// Node gives up on a reply after five silent minutes, which a model that thinks for longer would never get past.
+// The run loop watches for silence itself.
+setGlobalDispatcher(new Dispatcher({ headersTimeout: 0, bodyTimeout: 0 }));
 
 const config = loadConfig();
 prepareFolders(config.dataDir);
 const store = new Store(join(config.dataDir, 'private/vantage.db'), new Vault(config.masterKey));
-const models = new Models(store);
-const plugins = new PluginHost();
-const agent = new Agent(store, models, plugins);
+const agents = new Agents(config.dataDir, store);
+const models = new Models(store, { agents });
+const permissions = new Permissions(store);
+const tasks = new Tasks(store);
+const plugins = new PluginHost(permissions);
+const agent = new Agent({ store, models, plugins, permissions, tasks, agents, bridge: new Bridge() });
 const mcp = new McpPlugin();
 
-const services = { dataDir: config.dataDir, store, models, agent };
-for (const plugin of [memory, schedule, shell, delegate, mcp]) await plugins.load(plugin, services, true);
+const services = { dataDir: config.dataDir, store, models, agent, permissions, tasks };
+for (const plugin of [control, memory, schedule, shell, delegate(plugins), mcp]) await plugins.load(plugin, services, true);
+// Plugins baked into an image built on top of this one, then the user's own.
+await plugins.loadInstalled(join(import.meta.dirname, '../extensions'), services);
 await plugins.loadInstalled(join(config.dataDir, 'plugins'), services);
 
-const server = createHttpServer({ config, store, models, agent, plugins, mcp });
+const server = createHttpServer({ config, store, models, agent, agents, permissions, tasks, plugins, mcp });
 server.listen(config.port, config.host, () => {
   log('info', 'ready', { host: config.host, port: config.port });
   agent.resume();
@@ -38,6 +53,7 @@ async function shutdown(signal: string): Promise<void> {
   closing = true;
   log('info', 'stopping', { signal });
   server.close();
+  tasks.close();
   await agent.close();
   await plugins.close();
   store.db.close();
