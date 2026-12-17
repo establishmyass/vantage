@@ -50,7 +50,7 @@ export const schedule: Plugin = {
     setTools([
       {
         name: 'schedule_create',
-        description: 'Wake yourself up later in this chat with a prompt, once or on repeat. Use it for monitoring, reminders and recurring work. Give `at`, `every_minutes`, or both (first run at `at`, then repeating). Each run costs a model call, so pick the longest interval that still does the job.',
+        description: 'Wake yourself up later in this chat with a prompt, once or on repeat. Use it for monitoring, reminders and recurring work. Give `at`, `every_minutes`, or both (first run at `at`, then repeating). Each run costs a model call, so use the interval the user names. If they name none, pick the longest one that still does the job.',
         input: {
           type: 'object',
           additionalProperties: false,

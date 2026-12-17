@@ -67,7 +67,7 @@ input::placeholder, textarea::placeholder { color: var(--soft); }
 .scrim { display: none; }
 
 .chat { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; height: 100%; }
-.bar { display: flex; align-items: center; gap: 8px; padding: calc(10px + env(safe-area-inset-top)) 16px 10px; border-bottom: 1px solid var(--line); }
+.bar { min-height: 57px; display: flex; align-items: center; gap: 8px; padding: calc(10px + env(safe-area-inset-top)) 16px 10px; border-bottom: 1px solid var(--line); }
 .bar #menu { display: none; }
 .bar input, .bar select { width: auto; background: none; border-color: transparent; padding: 6px 10px; }
 .bar input { flex: 0 1 420px; min-width: 0; font-weight: 600; text-overflow: ellipsis; }
