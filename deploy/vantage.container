@@ -5,11 +5,14 @@ Description=Vantage
 Image=localhost/vantage:latest
 Pull=never
 ContainerName=vantage
-# Loopback only. Reach it through an SSH tunnel, or put a TLS proxy in front.
+Network=vantage.network
+# Loopback only. The internet comes in through Caddy, or not at all.
 PublishPort=127.0.0.1:8787:8787
 Volume=vantage-data:/data
 Secret=vantage-access-token,mode=0400
 Secret=vantage-master-key,mode=0400
+# Written by install.sh: the domain, if there is one.
+EnvironmentFile=%h/.config/vantage/env
 Environment=VANTAGE_ACCESS_TOKEN_FILE=/run/secrets/vantage-access-token
 Environment=VANTAGE_MASTER_KEY_FILE=/run/secrets/vantage-master-key
 

@@ -1,0 +1,8 @@
+# Gets and renews the certificate by itself, and sends plain HTTP to HTTPS.
+{$VANTAGE_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+	# Compressing the live stream would hold its messages back.
+	@files not path /api/events
+	encode @files
+	reverse_proxy vantage:8787
+}
