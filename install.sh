@@ -78,7 +78,10 @@ WRAPPER
     as-vantage rm -rf "$build"
     as-vantage mkdir -p "$build"
     tar c -C "$source" --exclude=.git --exclude=node_modules . | as-vantage tar x -C "$build"
-    as-vantage podman build -q -f "$build/deploy/Containerfile" -t "$next" "$build" >/dev/null
+    if ! as-vantage podman build -f "$build/deploy/Containerfile" -t "$next" "$build" >/var/log/vantage-build.log 2>&1; then
+      tail -n 30 /var/log/vantage-build.log
+      die 'The image did not build. All of the output is in /var/log/vantage-build.log.'
+    fi
     as-vantage rm -rf "$build"
   fi
 
