@@ -835,7 +835,7 @@ const CHANNELS = {
     ['host', 'Mail server', 'smtp.example.com'], ['port', 'Port', '465', 'number'], ['user', 'User name', 'Often the email address'],
     ['password', 'Password', 'An app password, if the provider has them', 'password'], ['from', 'From', 'vantage@example.com', 'email'], ['to', 'To', 'you@example.com', 'email'],
   ]],
-  webhook: ['Webhook', 'A POST with JSON to any address. Slack and Discord show it as a message as it is, and ntfy or Pushover can turn it into a push notification.', [
+  webhook: ['Webhook', 'A POST with JSON to any address. Slack and Discord show it as a message.', [
     ['url', 'Address', 'https://hooks.slack.com/services/…', 'url'],
   ]],
   sms: ['Text message', 'Through Twilio, which charges per message. Use numbers with a + and the country code.', [
