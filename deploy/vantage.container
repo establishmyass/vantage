@@ -1,0 +1,38 @@
+[Unit]
+Description=Vantage
+
+[Container]
+Image=localhost/vantage:latest
+Pull=never
+ContainerName=vantage
+# Loopback only. Reach it through an SSH tunnel, or put a TLS proxy in front.
+PublishPort=127.0.0.1:8787:8787
+Volume=vantage-data:/data
+Secret=vantage-access-token,mode=0400
+Secret=vantage-master-key,mode=0400
+Environment=VANTAGE_ACCESS_TOKEN_FILE=/run/secrets/vantage-access-token
+Environment=VANTAGE_MASTER_KEY_FILE=/run/secrets/vantage-master-key
+
+ReadOnly=true
+NoNewPrivileges=true
+DropCapability=all
+# To start tools as other users, hand them their folders, and stop them again.
+AddCapability=SETUID SETGID CHOWN KILL
+PidsLimit=1024
+
+HealthCmd=curl -fsS -o /dev/null http://127.0.0.1:8787/healthz
+HealthInterval=30s
+HealthTimeout=10s
+HealthRetries=3
+HealthStartPeriod=20s
+HealthOnFailure=kill
+# A start only counts once the health check passes, which is what lets a bad deploy roll back.
+Notify=healthy
+
+[Service]
+Restart=always
+RestartSec=5
+TimeoutStartSec=120
+
+[Install]
+WantedBy=default.target

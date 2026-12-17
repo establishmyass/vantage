@@ -1,0 +1,31 @@
+FROM docker.io/library/node:26-trixie-slim AS base
+# The tools the agent's shell can count on. tini reaps background processes the agent leaves behind.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends ca-certificates curl git jq procps python3 ripgrep tini \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --gid 2000 work \
+ && useradd --uid 2001 --gid 2000 --no-create-home --home-dir /data/home/agent --shell /bin/bash agent \
+ && useradd --uid 2002 --gid 2000 --no-create-home --home-dir /data/home/mcp --shell /bin/bash mcp \
+ && useradd --uid 2003 --gid 2000 --no-create-home --home-dir /data/home/delegate --shell /bin/bash delegate
+WORKDIR /app
+COPY package.json package-lock.json ./
+
+FROM base AS test
+RUN npm ci --ignore-scripts --no-fund --no-audit
+COPY tsconfig.json ./
+COPY src src
+COPY web web
+COPY test test
+CMD ["sh", "-c", "npm run -s typecheck && npm test -s"]
+
+FROM base AS deps
+RUN npm ci --omit=dev --ignore-scripts --no-fund --no-audit
+
+FROM base
+COPY --from=deps /app/node_modules node_modules
+COPY src src
+COPY web web
+ENV NODE_ENV=production VANTAGE_DATA=/data VANTAGE_HOST=0.0.0.0
+VOLUME /data
+EXPOSE 8787
+ENTRYPOINT ["tini", "--", "node", "src/main.ts"]
