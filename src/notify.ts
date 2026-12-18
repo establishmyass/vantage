@@ -1,10 +1,11 @@
 import { createTransport } from 'nodemailer';
 import { errorText, log } from './log.ts';
+import type { Plugin } from './plugins.ts';
 import type { Store } from './store.ts';
 
 // Tells the user, wherever they are, when the bot needs them: a question or approval, an error, or a stop.
 
-export type Alert = { kind: 'waiting' | 'error' | 'blocked' | 'security'; title: string; text: string; sessionId?: string };
+export type Alert = { kind: 'waiting' | 'error' | 'blocked' | 'security' | 'update'; title: string; text: string; sessionId?: string };
 
 export type Channels = {
   email?: { host: string; port: number; user: string; password: string; from: string; to: string };
@@ -17,7 +18,7 @@ export type Channel = keyof Channels;
 export const CHANNELS: Channel[] = ['email', 'webhook', 'sms'];
 
 const HEADINGS: Record<Alert['kind'], string> = {
-  waiting: 'Waiting for you', error: 'Something went wrong', blocked: 'Stuck', security: 'Sign-in attempt',
+  waiting: 'Waiting for you', error: 'Something went wrong', blocked: 'Stuck', security: 'Sign-in attempt', update: 'News',
 };
 /** The same alert for the same chat at most this often, so a burst of questions sends one message. */
 const QUIET_MS = 2 * 60_000;
@@ -61,16 +62,17 @@ export class Notifier {
   }
 
   /** Sends to every channel that is set up. Never throws: an alert that cannot go out is logged. */
-  alert(alert: Alert): void {
+  alert(alert: Alert): 'sent' | 'quiet' | 'off' {
     const key = `${alert.kind}:${alert.sessionId ?? ''}`;
     const now = Date.now();
-    if (now - (this.#sent.get(key) ?? 0) < QUIET_MS) return;
+    if (now - (this.#sent.get(key) ?? 0) < QUIET_MS) return 'quiet';
     const channels = Object.keys(this.channels()) as Channel[];
-    if (!channels.length) return;
+    if (!channels.length) return 'off';
     this.#sent.set(key, now);
     for (const channel of channels) {
       this.#send(channel, alert).catch((error) => log('warn', 'alert.failed', { channel, error: errorText(error) }));
     }
+    return 'sent';
   }
 
   async #send(channel: Channel, alert: Alert): Promise<void> {
@@ -113,3 +115,25 @@ async function check(response: Response): Promise<void> {
   const message = (() => { try { return (JSON.parse(detail) as { message?: string }).message; } catch { return undefined; } })();
   throw new Error(`The server answered ${response.status}${message ? `: ${message}` : ''}.`);
 }
+
+/** Lets the bot reach the user on its own initiative, such as when a scheduled check finds something. */
+export const notifyTool = (notifier: Notifier): Plugin => ({
+  name: 'notify',
+  setup({ setTools }) {
+    setTools([{
+      name: 'notify_user',
+      safe: true,
+      description: 'Alert the user by email, webhook or text message, through the channels they set up under Settings, Alerts. For news they should hear about while away from the chat: a scheduled check that found something, an opportunity with a deadline, a long job that finished. Not for ordinary replies, which they read in the chat.',
+      input: {
+        type: 'object', additionalProperties: false, required: ['title', 'text'],
+        properties: { title: { type: 'string', minLength: 1, maxLength: 120 }, text: { type: 'string', minLength: 1, maxLength: 1500 } },
+      },
+      async run({ title, text }: { title: string; text: string }, { sessionId }) {
+        const result = notifier.alert({ kind: 'update', title, text, sessionId });
+        if (result === 'off') return 'Not sent: the user has no alert channels set up. Tell them in the chat instead.';
+        if (result === 'quiet') return 'Not sent: this chat sent an alert less than two minutes ago. Put this in the next one, or in the chat.';
+        return 'Sent.';
+      },
+    }]);
+  },
+});

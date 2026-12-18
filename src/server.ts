@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, extname, join } from 'node:path';
+import { addAddon, addonsView, removeAddon } from './addons.ts';
 import type { Agent } from './agent.ts';
 import type { Agents } from './agents.ts';
 import type { Config } from './config.ts';
@@ -10,10 +11,13 @@ import { errorText, log } from './log.ts';
 import { MODES, type Permissions } from './permissions.ts';
 import { PERSONAS, persona } from './persona.ts';
 import type { PluginHost } from './plugins.ts';
+import { checkAccount, emailAccount, type Account } from './plugins/email.ts';
 import type { McpPlugin } from './plugins/mcp.ts';
 import { CHANNELS, type Channel, type Channels, type Notifier } from './notify.ts';
 import { forgetMemory, listMemories } from './plugins/memory.ts';
 import { cancelJob, listJobs } from './plugins/schedule.ts';
+import { deleteSkill, listSkills } from './plugins/skills.ts';
+import { braveKey, checkBraveKey } from './plugins/web.ts';
 import { PRESETS, type Models } from './providers/index.ts';
 import { Throttle, TwoFactor } from './security.ts';
 import type { Store } from './store.ts';
@@ -102,6 +106,23 @@ function limit(body: Record<string, unknown>, key: string): string | undefined {
 }
 
 /** Checks a channel's settings. A secret left empty keeps the one saved before. */
+/** Checks a mailbox's settings. A password left empty keeps the one saved before. */
+function mailbox(body: Record<string, unknown>, saved: Account | undefined): Account {
+  const port = (key: string, fallback: number) => {
+    const value = body[key] === undefined || body[key] === '' ? fallback : Number(body[key]);
+    if (!Number.isInteger(value) || value < 1 || value > 65_535) throw new HttpError(400, `"${key}" must be a port number.`);
+    return value;
+  };
+  const address = text(body, 'address');
+  if (!/^[^\s@]+@[^\s@]+$/.test(address)) throw new HttpError(400, 'The address is an email address.');
+  const password = optionalText(body, 'password') ?? saved?.password;
+  if (!password) throw new HttpError(400, '"password" is required.');
+  return {
+    address, user: optionalText(body, 'user') ?? address, password,
+    imapHost: text(body, 'imapHost'), imapPort: port('imapPort', 993), smtpHost: text(body, 'smtpHost'), smtpPort: port('smtpPort', 465),
+  };
+}
+
 function alertConfig(channel: Channel, body: Record<string, unknown>, saved: Channels[Channel]): Channels[Channel] {
   const kept = (key: string) => optionalText(body, key) ?? (saved as Record<string, string> | undefined)?.[key] ?? '';
   const pattern = (key: string, check: RegExp, problem: string) => {
@@ -331,6 +352,41 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       return mcp.status();
     }],
     ['GET', /^\/api\/memories$/, () => listMemories(store)],
+    ['GET', /^\/api\/tools$/, () => {
+      const { password: _, ...account } = emailAccount(store) ?? ({} as Partial<Account>);
+      return { search: { brave: !!braveKey(store) }, email: account.address ? account : null, addons: addonsView(mcp.config()), servers: mcp.status(), skills: listSkills(config.dataDir) };
+    }],
+    ['PUT', /^\/api\/tools\/search$/, async ({ body }) => {
+      if (body.off === true) return void store.setSecret('brave_search', '');
+      const key = text(body, 'key');
+      await checkBraveKey(key).catch((error) => { throw new HttpError(400, `The key did not work: ${errorText(error)}`); });
+      store.setSecret('brave_search', key);
+    }],
+    ['PUT', /^\/api\/tools\/email$/, async ({ body }) => {
+      if (body.off === true) return void store.setSecret('email', '');
+      const account = mailbox(body, emailAccount(store));
+      await checkAccount(account).catch((error) => { throw new HttpError(400, `Could not sign in. ${errorText(error)}`); });
+      store.setSecret('email', JSON.stringify(account));
+    }],
+    ['PUT', /^\/api\/addons\/(\w+)$/, async ({ params: [id], body }) => {
+      try {
+        await mcp.configure(addAddon(mcp.config(), id!, body));
+      } catch (error) {
+        throw new HttpError(400, errorText(error));
+      }
+      return addonsView(mcp.config());
+    }],
+    ['DELETE', /^\/api\/addons\/(\w+)$/, async ({ params: [id] }) => {
+      await mcp.configure(removeAddon(mcp.config(), id!));
+      return addonsView(mcp.config());
+    }],
+    ['DELETE', /^\/api\/skills\/([\w-]+)$/, ({ params: [name] }) => {
+      try {
+        deleteSkill(config.dataDir, name!);
+      } catch (error) {
+        throw new HttpError(400, errorText(error));
+      }
+    }],
     ['DELETE', /^\/api\/memories\/(\d+)$/, ({ params: [id] }) => void forgetMemory(store, Number(id))],
     ['GET', /^\/api\/jobs$/, () => listJobs(store)],
     ['DELETE', /^\/api\/jobs\/(\d+)$/, ({ params: [id] }) => void cancelJob(store, Number(id))],

@@ -597,7 +597,7 @@ const TABS = {
   alerts: ['Alerts', alertsPane],
   memory: ['Memory', memoryPane],
   scheduled: ['Scheduled', scheduledPane],
-  plugins: ['Plugins', pluginsPane],
+  tools: ['Tools', toolsPane],
   usage: ['Usage', usagePane],
   account: ['Account', accountPane],
 };
@@ -947,23 +947,118 @@ async function scheduledPane() {
     'Nothing is scheduled. Ask for something like “check this page every hour and tell me when it changes”.');
 }
 
-async function pluginsPane() {
-  const { plugins, servers, mcp } = await api('GET', '/plugins');
-  const config = el('textarea', { value: mcp, spellcheck: false, placeholder: '{\n  "mcpServers": {\n    "browser": {\n      "command": "npx",\n      "args": ["-y", "some-mcp-server"]\n    }\n  }\n}' });
-  const button = el('button', { className: 'primary', textContent: 'Save and connect' });
-  const error = el('p', { className: 'error', role: 'alert' });
-  const form = el('form', {}, field('Configuration', config), el('div', { className: 'actions' }, button), error);
-  form.onsubmit = working(button, error, async () => {
+/** What to say in a Tools section once the pane has been drawn again after a change. */
+let toolsNote;
+
+async function toolsPane() {
+  const tools = await api('GET', '/tools');
+  const shown = toolsNote;
+  toolsNote = undefined;
+  const reopen = (key, text) => {
+    toolsNote = text && { key, text };
+    openSettings('tools');
+  };
+  const block = (key, name, badge, on, ...body) => el('details', { className: 'channel', open: shown?.key === key },
+    el('summary', {}, icon('chevron'), name, el('span', { className: `badge${on ? ' on' : ''}`, textContent: badge })), ...body);
+  const input = (name, label, options = {}) => field(label, el('input', { name, autocomplete: 'off', spellcheck: false, ...options }));
+  /** A form whose empty fields are left out, so a saved secret stays as it is. */
+  const form = (key, children, label, submit, extras = []) => {
+    const error = el('p', { className: 'error', role: 'alert' });
+    const save = el('button', { className: 'primary', textContent: label });
+    const buttons = extras.map(([text, action]) => {
+      const button = el('button', { type: 'button', className: 'text-button danger', textContent: text });
+      button.onclick = working(button, error, action);
+      return button;
+    });
+    const node = el('form', {}, ...children, el('div', { className: 'actions' }, save, ...buttons),
+      el('p', { role: 'status', textContent: shown?.key === key ? shown.text : '' }), error);
+    node.onsubmit = working(save, error, () => submit(Object.fromEntries([...new FormData(node)].filter(([, value]) => value !== ''))));
+    return node;
+  };
+  const saved = 'Saved. Leave empty to keep it.';
+
+  const brave = tools.search.brave;
+  const search = block('search', 'Web search', brave ? 'Brave' : 'Keyless', true,
+    el('p', { textContent: 'The bot searches the web and reads pages as text. Without a key it reads Bing’s results page, which can turn a server away. A Brave Search API key makes search dependable.' }),
+    form('search', [input('key', 'Brave Search API key', { type: 'password', required: !brave, placeholder: brave ? saved : '' })], 'Save',
+      async ({ key }) => {
+        if (key) await api('PUT', '/tools/search', { key });
+        reopen('search', 'Saved. The key works.');
+      },
+      brave ? [['Remove key', async () => { await api('PUT', '/tools/search', { off: true }); reopen(); }]] : []));
+
+  const mail = tools.email;
+  const email = block('email', 'Email', mail ? mail.address : 'Off', !!mail,
+    el('p', { textContent: 'One mailbox the bot reads, searches, sorts and answers from. Sending, moving and marking mail asks you first, unless the chat has full access. Many providers want an app password here.' }),
+    form('email', [
+      el('div', { className: 'pair' },
+        input('address', 'Email address', { type: 'email', required: true, value: mail?.address ?? '' }),
+        input('password', 'Password', { type: 'password', required: !mail, placeholder: mail ? saved : 'An app password, if the provider has them' })),
+      el('div', { className: 'pair' },
+        input('imapHost', 'IMAP server', { required: true, value: mail?.imapHost ?? '', placeholder: 'imap.example.com' }),
+        input('imapPort', 'Port', { type: 'number', value: mail?.imapPort ?? 993 })),
+      el('div', { className: 'pair' },
+        input('smtpHost', 'SMTP server', { required: true, value: mail?.smtpHost ?? '', placeholder: 'smtp.example.com' }),
+        input('smtpPort', 'Port', { type: 'number', value: mail?.smtpPort ?? 465 })),
+      input('user', 'User name, if not the address', { value: mail && mail.user !== mail.address ? mail.user : '' }),
+    ], mail ? 'Save' : 'Turn on',
+    async (body) => {
+      await api('PUT', '/tools/email', body);
+      reopen('email', 'Signed in to both servers and saved.');
+    },
+    mail ? [['Turn off', async () => { await api('PUT', '/tools/email', { off: true }); reopen(); }]] : []));
+
+  const addons = tools.addons.map((addon) => {
+    const key = `addon-${addon.id}`;
+    const server = tools.servers.find((item) => item.name === addon.id);
+    if (!addon.added) {
+      return block(key, addon.label, 'Off', false, el('p', { textContent: addon.about }),
+        form(key, addon.fields.map((item) => input(item.key, item.label, { type: item.secret ? 'password' : 'text', required: true })), 'Add',
+          async (values) => {
+            await api('PUT', `/addons/${addon.id}`, values);
+            reopen(key, 'Added. New chats can use it.');
+          }));
+    }
+    const status = server?.connected ? `Connected, with ${server.tools} tools.` : server?.error ?? 'Starting…';
+    return block(key, addon.label, server?.connected ? 'On' : 'Starting', !!server?.connected, el('p', { textContent: addon.about }),
+      el('p', { className: server?.error ? 'error' : 'soft', textContent: status }),
+      form(key, [], 'Check again', async () => reopen(key), [['Remove', async () => { await api('DELETE', `/addons/${addon.id}`); reopen(); }]]));
+  });
+
+  const skillError = el('p', { className: 'error', role: 'alert' });
+  const skills = el('ul', { className: 'list' }, ...tools.skills.map((skill) => {
+    const row = el('li', {}, el('div', {}, skill.name, el('p', { textContent: skill.description })));
+    if (skill.own) {
+      const remove = el('button', { className: 'text-button danger', textContent: 'Delete' });
+      remove.onclick = working(remove, skillError, async () => {
+        await api('DELETE', `/skills/${skill.name}`);
+        row.remove();
+      });
+      row.append(remove);
+    }
+    return row;
+  }));
+
+  const { plugins, mcp } = await api('GET', '/plugins');
+  const config = el('textarea', { value: mcp, spellcheck: false, placeholder: '{\n  "mcpServers": {\n    "name": {\n      "command": "npx",\n      "args": ["-y", "some-mcp-server"]\n    }\n  }\n}' });
+  const configButton = el('button', { className: 'primary', textContent: 'Save and connect' });
+  const configError = el('p', { className: 'error', role: 'alert' });
+  const configForm = el('form', {}, field('MCP servers, in the usual mcpServers JSON', config), el('div', { className: 'actions' }, configButton), configError);
+  configForm.onsubmit = working(configButton, configError, async () => {
     await api('PUT', '/mcp', { config: config.value });
-    openSettings('plugins');
+    openSettings('tools');
   });
   return [
-    el('section', {}, el('h3', { textContent: 'Plugins' }), el('ul', { className: 'list' }, ...plugins.map((plugin) =>
-      el('li', {}, el('div', {}, plugin.name, el('p', { className: plugin.error ? 'error' : '', textContent: plugin.error ?? plugin.note ?? plugin.tools.join(', ') })))))),
-    el('section', {}, el('h3', { textContent: 'MCP servers' }),
-      ...(servers.length ? [el('ul', { className: 'list' }, ...servers.map((server) =>
-        el('li', {}, el('div', {}, server.name, el('p', { className: server.connected ? '' : 'error', textContent: server.connected ? `${server.tools} tools` : server.error ?? 'Connecting…' })))))] : []),
-      form, el('p', { textContent: 'Stored encrypted. New tools show up in new chats.' })),
+    el('p', { textContent: 'What the bot works with beyond the chat. Each tool that changes something outside Vantage asks first, unless the chat has full access.' }),
+    el('section', {}, search, email),
+    el('section', {}, el('h3', { textContent: 'Add-ons' }), ...addons),
+    el('section', {}, el('h3', { textContent: 'Skills' }),
+      el('p', { textContent: 'Steps the bot follows for a kind of task. Some come with Vantage. The bot writes its own as it learns, and you can ask it to.' }),
+      skills, skillError),
+    el('details', { className: 'channel', open: shown?.key === 'advanced' }, el('summary', {}, icon('chevron'), 'Advanced'),
+      el('ul', { className: 'list' }, ...plugins.map((plugin) =>
+        el('li', {}, el('div', {}, plugin.name, el('p', { className: plugin.error ? 'error' : '', textContent: plugin.error ?? plugin.note ?? plugin.tools.join(', ') }))))),
+      configForm, el('p', { textContent: 'Stored encrypted. Add-ons above are entries here too. New tools show up in new chats.' })),
   ];
 }
 
@@ -982,3 +1077,4 @@ async function usagePane() {
 }
 
 start().catch(() => showLogin());
+

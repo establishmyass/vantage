@@ -10,10 +10,13 @@ import { PluginHost } from './plugins.ts';
 import { control } from './plugins/control.ts';
 import { delegate } from './plugins/delegate.ts';
 import { McpPlugin } from './plugins/mcp.ts';
-import { Notifier } from './notify.ts';
+import { Notifier, notifyTool } from './notify.ts';
 import { memory } from './plugins/memory.ts';
 import { schedule } from './plugins/schedule.ts';
 import { shell } from './plugins/shell.ts';
+import { email } from './plugins/email.ts';
+import { skills } from './plugins/skills.ts';
+import { web } from './plugins/web.ts';
 import { Models } from './providers/index.ts';
 import { prepareFolders } from './sandbox.ts';
 import { createHttpServer } from './server.ts';
@@ -36,13 +39,13 @@ const plugins = new PluginHost(permissions);
 const agent = new Agent({ store, models, plugins, permissions, tasks, agents, bridge: new Bridge() });
 const mcp = new McpPlugin();
 
+const notifier = new Notifier(store, config.origin);
 const services = { dataDir: config.dataDir, store, models, agent, permissions, tasks };
-for (const plugin of [control, memory, schedule, shell, delegate(plugins), mcp]) await plugins.load(plugin, services, true);
+for (const plugin of [control, memory, schedule, shell, web, email, skills, notifyTool(notifier), delegate(plugins), mcp]) await plugins.load(plugin, services, true);
 // Plugins baked into an image built on top of this one, then the user's own.
 await plugins.loadInstalled(join(import.meta.dirname, '../extensions'), services);
 await plugins.loadInstalled(join(config.dataDir, 'plugins'), services);
 
-const notifier = new Notifier(store, config.origin);
 permissions.events.on('asked', ({ source, kind, title, detail, sessionId }) =>
   notifier.alert({ kind: 'waiting', title: `${source} ${kind === 'question' ? 'asks' : 'wants to use'}: ${title}`, text: detail, sessionId }));
 agent.events.on('session', (sessionId, event) => {
