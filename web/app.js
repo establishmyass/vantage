@@ -319,13 +319,42 @@ function setRunning(value, startedAt = since, status) {
     : since ? ['Working for ', clock('since', since)] : ['Working']));
 }
 
+/** Scheduled runs, for the start page. Fetched when it opens, since they change only when a chat changes them. */
+let jobs = [];
+
+/** The start page reports, the way an assistant would on your return: what needs you, what runs, what comes next. */
+function renderReport() {
+  const heading = $('report');
+  if (!heading) return;
+  const working = sessions.filter((session) => session.running);
+  const many = (count, one, more) => (count === 1 ? one : `${count} ${more}`);
+  heading.textContent = approvals.length ? `${many(approvals.length, 'One decision waits', 'decisions wait')} for you.`
+    : working.length ? `${many(working.length, 'One chat is', 'chats are')} at work.`
+    : 'All quiet.';
+  const link = (id) => el('a', { href: `#/c/${id}`, textContent: sessions.find((session) => session.id === id)?.title ?? 'a chat' });
+  const next = jobs.find((job) => sessions.some((session) => session.id === job.sessionId));
+  const facts = [
+    working.length && ['At work on ', ...working.flatMap((session, index) => [index ? ', ' : '', link(session.id)]), '.'],
+    next && [`${many(jobs.length, 'One run is', 'runs are')} scheduled. The next is in `, clock('until', next.nextAt), ', in ', link(next.sessionId), '.'],
+    !approvals.length && !working.length && !next && ['Nothing runs and nothing waits for you. Give Vantage its next job below.'],
+  ].filter(Boolean);
+  $('facts').replaceChildren(...facts.map((parts) => el('p', {}, ...parts)));
+}
+
 function showWelcome() {
-  $('transcript').replaceChildren(canChat()
-    ? el('div', { className: 'welcome' }, el('h1', { textContent: 'What are we working on?' }))
-    : el('div', { className: 'welcome' },
-        el('h1', { textContent: 'Connect a model to begin' }),
-        el('p', { className: 'soft', textContent: 'Sign in with a Claude, ChatGPT, Grok or Google AI plan, or use an API key.' }),
-        el('button', { className: 'primary', type: 'button', textContent: 'Connect a model', onclick: () => openSettings('models') })));
+  if (canChat()) {
+    $('transcript').replaceChildren(el('div', { className: 'welcome' }, el('h1', { id: 'report' }), el('div', { id: 'facts', className: 'facts' })));
+    renderReport();
+    api('GET', '/jobs').then((list) => {
+      jobs = list;
+      renderReport();
+    }, () => {});
+    return;
+  }
+  $('transcript').replaceChildren(el('div', { className: 'welcome' },
+    el('h1', { textContent: 'Connect a model to begin' }),
+    el('div', { className: 'facts' }, el('p', { textContent: 'Sign in with a Claude, ChatGPT, Grok or Google AI plan, or use an API key.' })),
+    el('button', { className: 'primary', type: 'button', textContent: 'Connect a model', onclick: () => openSettings('models') })));
 }
 
 // Waiting for the user. A chat shows its own questions, and the start page shows all of them.
@@ -408,8 +437,9 @@ function renderQuota() {
     const meter = agent.quota.flatMap((pool) => pool.meters).sort((a, b) => b.usedPercent - a.usedPercent)[0];
     return meter ? [el('span', { className: 'plan' },
       el('span', { textContent: agent.label }),
-      el('span', { className: 'soft' }, `${Math.round(meter.usedPercent)}%`, ...(meter.resetsAt ? [' · ', clock('until', meter.resetsAt)] : [])),
-      bar(`${agent.label}, ${meter.label}`, meter.usedPercent))] : [];
+      el('span', { className: 'soft', textContent: `${left(meter)}% left` }),
+      bar(`${agent.label}, ${meter.label}`, meter.usedPercent),
+      meter.resetsAt && el('span', { className: 'soft reset' }, 'Resets in ', clock('until', meter.resetsAt)))] : [];
   });
   $('quota').hidden = !rows.length;
   $('quota').replaceChildren(...rows);
@@ -417,14 +447,17 @@ function renderQuota() {
 }
 $('quota').onclick = () => openSettings('usage');
 
+const left = (meter) => Math.max(0, 100 - Math.round(meter.usedPercent));
+
 const quotaCards = () => readyAgents().map((agent) => el('section', { className: 'group' },
-  el('h3', { textContent: `${agent.label} · ${agent.plan}` }),
+  el('h3', {}, agent.label, el('span', { className: 'soft', textContent: ` ${agent.plan}` })),
   ...(agent.quota.length ? agent.quota.flatMap((pool) => [
     agent.quota.length > 1 && el('p', { textContent: pool.label }),
     ...pool.meters.map((meter) => el('div', { className: 'plan' },
       el('span', { textContent: meter.label }),
-      el('span', { className: 'soft' }, `${Math.round(meter.usedPercent)}% used`, ...(meter.resetsAt ? [' · resets in ', clock('until', meter.resetsAt)] : [])),
-      bar(`${agent.label}, ${meter.label}`, meter.usedPercent))),
+      el('span', { className: 'soft', textContent: `${Math.round(meter.usedPercent)}% used, ${left(meter)}% left` }),
+      bar(`${agent.label}, ${meter.label}`, meter.usedPercent),
+      meter.resetsAt && el('span', { className: 'soft reset' }, 'Resets in ', clock('until', meter.resetsAt)))),
   ].filter(Boolean)) : [el('p', { textContent: 'It has not reported any limits.' })])));
 
 /** Runs a user action and shows any failure where the user is looking. */
@@ -472,6 +505,7 @@ function renderSessions() {
   $('title').hidden = !session;
   if (session && document.activeElement !== $('title')) $('title').value = session.title;
   document.title = `${approvals.length ? `(${approvals.length}) ` : ''}${session ? `${session.title} · ` : ''}Vantage`;
+  if (!current) renderReport();
   $('mode').value = session?.mode ?? (session ? undefined : nextMode) ?? state.settings.mode;
   renderModels();
 }
@@ -1048,6 +1082,7 @@ async function toolsPane() {
     await api('PUT', '/mcp', { config: config.value });
     openSettings('tools');
   });
+
   return [
     el('p', { textContent: 'What the bot works with beyond the chat. Each tool that changes something outside Vantage asks first, unless the chat has full access.' }),
     el('section', {}, search, email),
@@ -1077,4 +1112,3 @@ async function usagePane() {
 }
 
 start().catch(() => showLogin());
-

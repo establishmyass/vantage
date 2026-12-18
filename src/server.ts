@@ -40,7 +40,7 @@ class HttpError extends Error {
 
 const HEADERS = {
   // Pictures only from here, so a reply cannot leak data by making the browser load an image from elsewhere.
-  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'cross-origin-opener-policy': 'same-origin',
@@ -48,7 +48,7 @@ const HEADERS = {
 
 const TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
-  '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2',
 };
 
 const WEB = join(import.meta.dirname, '../web');
@@ -56,7 +56,8 @@ const require = createRequire(import.meta.url);
 /** Every file the browser may load. Anything not listed does not exist. */
 const FILES: Record<string, string> = {
   '/': join(WEB, 'index.html'),
-  ...Object.fromEntries(['app.js', 'theme.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png'].map((name) => [`/${name}`, join(WEB, name)])),
+  ...Object.fromEntries(['app.js', 'theme.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'fonts/vantage-sans.woff2', 'fonts/vantage-mono.woff2']
+    .map((name) => [`/${name}`, join(WEB, name)])),
   '/vendor/marked.js': join(dirname(require.resolve('marked')), 'marked.esm.js'),
   '/vendor/purify.js': join(dirname(require.resolve('dompurify')), 'purify.es.mjs'),
 };
@@ -105,7 +106,6 @@ function limit(body: Record<string, unknown>, key: string): string | undefined {
   return String(value);
 }
 
-/** Checks a channel's settings. A secret left empty keeps the one saved before. */
 /** Checks a mailbox's settings. A password left empty keeps the one saved before. */
 function mailbox(body: Record<string, unknown>, saved: Account | undefined): Account {
   const port = (key: string, fallback: number) => {
@@ -123,6 +123,7 @@ function mailbox(body: Record<string, unknown>, saved: Account | undefined): Acc
   };
 }
 
+/** Checks a channel's settings. A secret left empty keeps the one saved before. */
 function alertConfig(channel: Channel, body: Record<string, unknown>, saved: Channels[Channel]): Channels[Channel] {
   const kept = (key: string) => optionalText(body, key) ?? (saved as Record<string, string> | undefined)?.[key] ?? '';
   const pattern = (key: string, check: RegExp, problem: string) => {
@@ -351,7 +352,6 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       }
       return mcp.status();
     }],
-    ['GET', /^\/api\/memories$/, () => listMemories(store)],
     ['GET', /^\/api\/tools$/, () => {
       const { password: _, ...account } = emailAccount(store) ?? ({} as Partial<Account>);
       return { search: { brave: !!braveKey(store) }, email: account.address ? account : null, addons: addonsView(mcp.config()), servers: mcp.status(), skills: listSkills(config.dataDir) };
@@ -387,6 +387,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
         throw new HttpError(400, errorText(error));
       }
     }],
+    ['GET', /^\/api\/memories$/, () => listMemories(store)],
     ['DELETE', /^\/api\/memories\/(\d+)$/, ({ params: [id] }) => void forgetMemory(store, Number(id))],
     ['GET', /^\/api\/jobs$/, () => listJobs(store)],
     ['DELETE', /^\/api\/jobs\/(\d+)$/, ({ params: [id] }) => void cancelJob(store, Number(id))],
@@ -439,7 +440,9 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     const file = request.method === 'GET' ? FILES[url.pathname] : undefined;
     if (file) {
       const content = await readFile(file);
-      response.writeHead(200, { ...HEADERS, 'content-type': TYPES[extname(file)] ?? TYPES['.js']!, 'cache-control': 'no-cache' });
+      // A font never changes under the same name, so it is fetched once. Everything else is checked on each load.
+      const cache = file.endsWith('.woff2') ? 'public, max-age=31536000, immutable' : 'no-cache';
+      response.writeHead(200, { ...HEADERS, 'content-type': TYPES[extname(file)] ?? TYPES['.js']!, 'cache-control': cache });
       return void response.end(content);
     }
     if (request.method === 'GET' && url.pathname === '/oauth/callback') {
