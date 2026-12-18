@@ -140,6 +140,8 @@ export function surface<C extends ChatChannel>(notifier: Notifier, origin: strin
         },
         async receive({ text, files = [], voice, replyTo }) {
           if (text === '/new') {
+            // The old chat may still be running, and its end no longer reaches this app.
+            clearInterval(typing);
             chat(true);
             return void await adapter.send('A new chat starts here.');
           }

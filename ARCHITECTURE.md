@@ -11,6 +11,7 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
                                     │        └── plugins.ts ── control, memory, schedule, shell, delegate, mcp, your own
                                     ├── tasks.ts (work in the background)
                                     ├── notify.ts ── email, webhook, text message
+                                    ├── surface.ts ── Telegram, Slack, Discord
                                     └── store.ts (SQLite)        sandbox.ts: every tool and agent runs as another user
 ```
 
