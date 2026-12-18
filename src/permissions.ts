@@ -25,7 +25,7 @@ export type Action = {
 };
 
 export type Approval = {
-  id: string; sessionId: string; source: string; kind: 'permission' | 'question';
+  id: string; sessionId: string; source: string; kind: 'permission' | 'question' | 'secret';
   title: string; detail: string; options: string[]; reason: string; createdAt: number;
 };
 export type Verdict = { allowed: true } | { allowed: false; reason: string };
@@ -35,6 +35,8 @@ export type Reviewer = (action: Action) => Promise<{ allow: boolean; reason: str
 export const ALLOW = 'Allow';
 export const ALWAYS = 'Always in this chat';
 export const DENY = 'Deny';
+export const SAVED = 'Saved';
+export const NOT_NOW = 'Not now';
 
 const MIGRATIONS = [`
   CREATE TABLE approvals (
@@ -56,6 +58,24 @@ const MIGRATIONS = [`
     scope TEXT NOT NULL,
     PRIMARY KEY (session_id, scope)
   ) STRICT;
+`, `
+  CREATE TABLE approvals_next (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('permission', 'question', 'secret')),
+    title TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    options TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    answer TEXT,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  INSERT INTO approvals_next SELECT * FROM approvals;
+  DROP TABLE approvals;
+  ALTER TABLE approvals_next RENAME TO approvals;
+  CREATE INDEX approvals_by_session ON approvals(session_id);
 `];
 
 type Row = { id: string; sessionId: string; source: string; kind: Approval['kind']; title: string; detail: string; options: string; reason: string; scope: string; answer: string | null; createdAt: number };
@@ -114,6 +134,15 @@ export class Permissions {
       : { allowed: true };
   }
 
+  /**
+   * Asks the user for a secret, named in `title`. The value never passes through here: the user's answer is saved
+   * straight into the vault, and this only learns whether it was.
+   */
+  async secret(request: Omit<Action, 'scope' | 'detail'> & { why: string }): Promise<boolean> {
+    const { why, ...action } = request;
+    return (await this.#ask({ ...action, detail: why, scope: '', kind: 'secret', options: [SAVED, NOT_NOW], reason: '' })) === SAVED;
+  }
+
   /** Puts a question to the user and waits as long as it takes. Works the same in every mode. */
   async question(question: Omit<Action, 'scope'> & { options: string[] }): Promise<string> {
     return this.#ask({ ...question, scope: '', kind: 'question', reason: '' });
@@ -128,7 +157,7 @@ export class Permissions {
   answer(id: string, answer: string): void {
     const row = this.#row(id);
     if (!row || row.answer !== null) throw new Error('This has already been answered.');
-    if (row.kind === 'permission' && !(JSON.parse(row.options) as string[]).includes(answer)) throw new Error('That is not one of the choices.');
+    if (row.kind !== 'question' && !(JSON.parse(row.options) as string[]).includes(answer)) throw new Error('That is not one of the choices.');
     this.#store.db.prepare('UPDATE approvals SET answer = ? WHERE id = ?').run(answer, id);
     this.#waiting.get(id)?.(answer);
     this.events.emit('changed');
@@ -137,7 +166,7 @@ export class Permissions {
   /** After a restart: true if this call never got past its question, so running it again cannot repeat anything. */
   isPending(id: string): boolean {
     const row = this.#row(id);
-    return !!row && (row.answer === null || row.kind === 'question');
+    return !!row && (row.answer === null || row.kind !== 'permission');
   }
 
   #row(id: string): Row | undefined {

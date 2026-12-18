@@ -6,6 +6,7 @@ import type { Agent } from './agent.ts';
 import { errorText, log } from './log.ts';
 import type { Permissions } from './permissions.ts';
 import type { Models } from './providers/index.ts';
+import type { Secrets } from './secrets.ts';
 import type { Store } from './store.ts';
 import type { Tasks } from './tasks.ts';
 import type { ContextBlock, Tool, ToolCall, ToolContext, ToolResult, ToolSpec } from './types.ts';
@@ -18,6 +19,8 @@ export interface PluginContext {
   readonly agent: Agent;
   readonly permissions: Permissions;
   readonly tasks: Tasks;
+  /** The user's passwords and keys. Fill {{secret:NAME}} in what a plugin hands on, such as a server's settings. */
+  readonly secrets: Secrets;
   /** Declares all of this plugin's tools. Call again to replace them. New chats see the new set. */
   setTools(tools: Tool[]): void;
   /** Adds background to each user message before the model sees it. Runs inside a transaction, so keep it quick. */
@@ -46,7 +49,7 @@ export function clip(text: string, max = MAX_OUTPUT): string {
   return `${text.slice(0, head)}\n\n[… ${text.length - max} characters left out …]\n\n${text.slice(head - max)}`;
 }
 
-export type Services = Pick<PluginContext, 'dataDir' | 'store' | 'models' | 'agent' | 'permissions' | 'tasks'>;
+export type Services = Pick<PluginContext, 'dataDir' | 'store' | 'models' | 'agent' | 'permissions' | 'tasks' | 'secrets'>;
 
 /** What a person needs to see to judge a call: the command itself if that is all there is, or every argument. */
 function spellOut(input: Record<string, unknown>): string {
@@ -56,6 +59,7 @@ function spellOut(input: Record<string, unknown>): string {
 
 export class PluginHost {
   #permissions: Permissions;
+  #secrets: Secrets;
   #loaded = new Map<string, Loaded>();
   #validators = new WeakMap<Tool, ValidateFunction | undefined>();
   #contributors: ((sessionId: string, text: string) => ContextBlock | undefined)[] = [];
@@ -64,8 +68,9 @@ export class PluginHost {
   #ajv = new Ajv2020({ strict: false, allErrors: true, validateFormats: false });
   #closed = false;
 
-  constructor(permissions: Permissions) {
+  constructor(permissions: Permissions, secrets: Secrets) {
     this.#permissions = permissions;
+    this.#secrets = secrets;
   }
 
   /** A plugin that fails to start is reported and skipped. The rest of the system keeps running. */
@@ -161,7 +166,7 @@ export class PluginHost {
 
   /** Never throws: whatever goes wrong becomes a result the model can read and react to. */
   async run(call: ToolCall, context: ToolContext, tools = this.tools()): Promise<ToolResult> {
-    const result = (text: string, isError: boolean): ToolResult => ({ type: 'tool_result', callId: call.id, text: clip(text) || '(no output)', isError });
+    const result = (text: string, isError: boolean): ToolResult => ({ type: 'tool_result', callId: call.id, text: this.#secrets.hide(clip(text)) || '(no output)', isError });
     if (call.error) return result(call.error, true);
     const tool = tools.find((candidate) => candidate.name === call.name);
     if (!tool) return result(`There is no tool named "${call.name}" any more.`, true);
@@ -177,7 +182,8 @@ export class PluginHost {
         if (!verdict.allowed) return result(verdict.reason, true);
       }
       started = Date.now();
-      const text = await tool.run(call.input, context);
+      // Filled only now, so the person deciding above saw the names and not the values.
+      const text = await tool.run(this.#secrets.fill(call.input), context);
       log('info', 'tool.done', { tool: call.name, session: context.sessionId, ms: Date.now() - started });
       return result(text, false);
     } catch (error) {

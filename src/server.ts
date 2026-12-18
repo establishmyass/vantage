@@ -9,7 +9,7 @@ import type { Agents } from './agents.ts';
 import type { Config } from './config.ts';
 import { fileSize, MAX_PICTURE, MAX_UPLOAD, pictureType, readWorkspaceFile, saveUpload, streamWorkspaceFile, workspacePath } from './files.ts';
 import { errorText, log } from './log.ts';
-import { MODES, type Permissions } from './permissions.ts';
+import { MODES, SAVED, type Permissions } from './permissions.ts';
 import { PERSONAS, persona } from './persona.ts';
 import type { PluginHost } from './plugins.ts';
 import { checkAccount, emailAccount, type Account } from './plugins/email.ts';
@@ -21,6 +21,7 @@ import { deleteSkill, listSkills } from './plugins/skills.ts';
 import { braveKey, checkBraveKey } from './plugins/web.ts';
 import { PRESETS, type Models } from './providers/index.ts';
 import { Throttle, TwoFactor } from './security.ts';
+import { NAME, type Secrets } from './secrets.ts';
 import type { Store } from './store.ts';
 import type { Tasks } from './tasks.ts';
 import type { AgentEvent, Protocol } from './types.ts';
@@ -163,12 +164,12 @@ function alertConfig(channel: Channel, body: Record<string, unknown>, saved: Cha
 }
 
 export type Services = {
-  config: Config; store: Store; models: Models; agent: Agent; agents: Agents;
+  config: Config; store: Store; models: Models; agent: Agent; agents: Agents; secrets: Secrets;
   permissions: Permissions; tasks: Tasks; plugins: PluginHost; mcp: McpPlugin; notifier: Notifier;
 };
 type Route = (context: { params: string[]; body: Record<string, unknown>; request: IncomingMessage }) => unknown;
 
-export function createHttpServer({ config, store, models, agent, agents, permissions, tasks, plugins, mcp, notifier }: Services): Server {
+export function createHttpServer({ config, store, models, agent, agents, permissions, tasks, plugins, mcp, notifier, secrets }: Services): Server {
   const accessHash = sha256(config.accessToken);
   // A new access token signs every browser out. The token is 256 random bits, so its hash gives nothing away.
   if (store.setting('access_token_hash') !== accessHash.toString('hex')) {
@@ -276,7 +277,10 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     ['POST', /^\/api\/sessions\/([\w-]+)\/stop$/, ({ params: [id] }) => agent.stop(id!)],
 
     ['POST', /^\/api\/approvals\/([\w.:-]+)$/, ({ params: [id], body }) => {
-      const answer = text(body, 'answer');
+      const asked = permissions.waiting().find((approval) => approval.id === id);
+      // A secret goes straight into the vault. The request only learns that it was saved.
+      if (asked?.kind === 'secret' && typeof body.secret === 'string') secrets.save(asked.title, body.secret);
+      const answer = asked?.kind === 'secret' && typeof body.secret === 'string' ? SAVED : text(body, 'answer');
       try {
         permissions.answer(id!, answer);
       } catch (error) {
@@ -405,6 +409,12 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     }],
     ['GET', /^\/api\/memories$/, () => listMemories(store)],
     ['DELETE', /^\/api\/memories\/(\d+)$/, ({ params: [id] }) => void forgetMemory(store, Number(id))],
+    ['GET', /^\/api\/secrets$/, () => secrets.names()],
+    ['PUT', /^\/api\/secrets\/(\w+)$/, ({ params: [name], body }) => {
+      if (!NAME.test(name!)) throw new HttpError(400, 'A name is capital letters, digits and _, starting with a letter, such as GITHUB_TOKEN.');
+      secrets.save(name!, text(body, 'value'));
+    }],
+    ['DELETE', /^\/api\/secrets\/(\w+)$/, ({ params: [name] }) => void secrets.delete(name!)],
     ['GET', /^\/api\/routines$/, () => listRoutines(store)],
     ['DELETE', /^\/api\/routines\/(\d+)$/, ({ params: [id] }) => void deleteRoutine(store, Number(id))],
     ['PUT', /^\/api\/routines\/(\d+)$/, ({ params: [id], body }) => void pauseRoutine(store, Number(id), body.paused === true)],

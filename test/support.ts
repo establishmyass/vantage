@@ -9,6 +9,7 @@ import { Bridge } from '../src/bridge.ts';
 import { Permissions } from '../src/permissions.ts';
 import { PluginHost, type Plugin } from '../src/plugins.ts';
 import { Models } from '../src/providers/index.ts';
+import { Secrets } from '../src/secrets.ts';
 import { Store } from '../src/store.ts';
 import { Tasks } from '../src/tasks.ts';
 import type { Protocol, Tool } from '../src/types.ts';
@@ -133,13 +134,14 @@ export async function kernel({ tools = [], plugins = [], store = openStore(), da
   const models = new Models(store, { agents });
   const permissions = new Permissions(store);
   const tasks = new Tasks(store);
-  const host = new PluginHost(permissions);
+  const secrets = new Secrets(store);
+  const host = new PluginHost(permissions, secrets);
   const agent = new Agent({ store, models, plugins: host, permissions, tasks, agents, bridge: new Bridge() }, { retryMs: [1], silenceMs: 60_000, ...timing });
-  const services = { dataDir, store, models, agent, permissions, tasks };
+  const services = { dataDir, store, models, agent, permissions, tasks, secrets };
   await host.load({ name: 'test-tools', setup: ({ setTools }) => setTools(tools) }, services, true);
   for (const plugin of plugins) await host.load(typeof plugin === 'function' ? plugin(host) : plugin, services, true);
   return {
-    store, models, host, agent, agents, permissions, tasks, services,
+    store, models, host, agent, agents, permissions, tasks, services, secrets,
     connect: (model: { url: string }, protocol: Protocol, contextLimit = 100_000, label = 'Test') =>
       store.addConnection({ label, protocol, baseUrl: model.url, auth: 'key', contextLimit }, API_KEY),
     close: async () => { tasks.close(); await agent.close(); await host.close(); store.db.close(); },

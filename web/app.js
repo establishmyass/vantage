@@ -373,6 +373,7 @@ function showWelcome() {
 const cards = new Map();
 
 function approvalCard(item) {
+  if (item.kind === 'secret') return secretCard(item);
   const error = el('p', { className: 'error', role: 'alert' });
   const answer = async (text) => {
     error.textContent = '';
@@ -399,6 +400,35 @@ function approvalCard(item) {
     buttons.length > 0 && el('div', { className: 'actions' }, ...buttons),
     !asksPermission && own,
     error);
+  return node;
+}
+
+/** The value goes from this field straight into the vault. The bot only hears that it was saved. */
+function secretCard(item) {
+  const error = el('p', { className: 'error', role: 'alert' });
+  const value = el('input', { type: 'password', autocomplete: 'off', 'aria-label': item.title, placeholder: 'Paste it here' });
+  const send = async (body) => {
+    error.textContent = '';
+    node.inert = true;
+    await api('POST', `/approvals/${item.id}`, body).catch((failure) => {
+      error.textContent = failure.message;
+      node.inert = false;
+    });
+  };
+  const node = el('form', { className: 'card' },
+    el('header', {}, el('span', { textContent: `${item.source} asks for a secret` }), el('a', { href: `#/c/${item.sessionId}` })),
+    el('h3', { textContent: item.title }),
+    el('p', { className: 'soft', textContent: item.detail }),
+    value,
+    el('p', { className: 'soft', textContent: 'Kept encrypted on this server. The bot uses it by name and never sees it.' }),
+    el('div', { className: 'actions' },
+      el('button', { className: 'primary', textContent: 'Save' }),
+      el('button', { type: 'button', className: 'secondary', textContent: 'Not now', onclick: () => send({ answer: 'Not now' }) })),
+    error);
+  node.onsubmit = (event) => {
+    event.preventDefault();
+    if (value.value) send({ secret: value.value });
+  };
   return node;
 }
 
@@ -1190,9 +1220,27 @@ async function toolsPane() {
     openSettings('tools');
   });
 
+  const names = await api('GET', '/secrets');
+  const secretError = el('p', { className: 'error', role: 'alert' });
+  const secrets = block('secrets', 'Secrets', names.length ? String(names.length) : 'None', names.length > 0,
+    el('p', { textContent: 'Passwords and keys the bot uses by name, such as {{secret:GITHUB_TOKEN}} in a command or in an add-on’s settings. It never sees the values, and they are hidden again in anything a tool returns. The bot asks for one when it needs it.' }),
+    names.length > 0 && el('ul', { className: 'list' }, ...names.map((name) => {
+      const remove = el('button', { type: 'button', className: 'text-button danger', textContent: 'Delete' });
+      remove.onclick = working(remove, secretError, async () => { await api('DELETE', `/secrets/${name}`); reopen('secrets', `Deleted ${name}.`); });
+      return el('li', {}, el('div', {}, el('code', { textContent: name })), remove);
+    })),
+    secretError,
+    form('secrets', [el('div', { className: 'pair' },
+      input('name', 'Name', { required: true, pattern: '[A-Z][A-Z0-9_]{0,63}', placeholder: 'GITHUB_TOKEN', title: 'Capital letters, digits and _' }),
+      input('value', 'Value', { type: 'password', required: true }))], 'Add',
+    async ({ name, value }) => {
+      await api('PUT', `/secrets/${name}`, { value });
+      reopen('secrets', `Saved ${name}.`);
+    }));
+
   return [
     el('p', { textContent: 'What the bot works with beyond the chat. Each tool that changes something outside Vantage asks first, unless the chat has full access.' }),
-    el('section', {}, search, email),
+    el('section', {}, search, email, secrets),
     el('section', {}, el('h3', { textContent: 'Add-ons' }), ...addons),
     el('section', {}, el('h3', { textContent: 'Skills' }),
       el('p', { textContent: 'Steps the bot follows for a kind of task. Some come with Vantage. The bot writes its own as it learns, and you can ask it to.' }),

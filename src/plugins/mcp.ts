@@ -120,9 +120,11 @@ export class McpPlugin implements Plugin {
     }
   }
 
+  /** Settings may name the user's secrets as {{secret:NAME}}, so keys need not be pasted into them. */
   #transport(config: ServerConfig) {
-    if ('url' in config) return new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers: config.headers ?? {} } });
-    const { file, args, env, cwd } = launch(this.#context.dataDir, 'mcp', [config.command, ...(config.args ?? [])], config.env);
+    const { secrets } = this.#context;
+    if ('url' in config) return new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers: secrets.fill(config.headers ?? {}) } });
+    const { file, args, env, cwd } = launch(this.#context.dataDir, 'mcp', [config.command, ...secrets.fill(config.args ?? [])], secrets.fill(config.env));
     return new StdioClientTransport({ command: file, args, env, cwd, stderr: 'ignore' });
   }
 

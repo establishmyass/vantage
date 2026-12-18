@@ -6,6 +6,7 @@ import { McpPlugin, parseMcpConfig } from '../src/plugins/mcp.ts';
 import { memory, recall, saveMemory, searchMemories } from '../src/plugins/memory.ts';
 import { checkDue, fireDue, listRoutines, receiveHook, routines, runNow } from '../src/plugins/routines.ts';
 import { shell } from '../src/plugins/shell.ts';
+import { secretTools } from '../src/secrets.ts';
 import { prepareFolders } from '../src/sandbox.ts';
 import { echo, fakeModel, kernel, tempDir } from './support.ts';
 
@@ -241,5 +242,46 @@ test('MCP servers run isolated, keep their own secrets, and reconnect', isolated
   assert.match((await host.run(call('demo__whoami', { greeting: 'x' }), context())).text, /no tool named/);
   await mcp.configure(mcp.config());
   assert.equal(mcp.status()[0]!.connected, true);
+  await close();
+});
+
+test('secrets are filled in as a tool runs, hidden in what it returns, and asked for without the bot seeing them', isolated, async () => {
+  const { chmodSync } = await import('node:fs');
+  const dataDir = tempDir();
+  chmodSync(dataDir, 0o755);
+  prepareFolders(dataDir);
+  const mcp = new McpPlugin();
+  const { host, secrets, permissions, store, close } = await kernel({ plugins: [shell, secretTools, mcp], dataDir });
+  const session = store.createSession('none', 'm');
+  const token = 'ghp_live_9f8e7d6c5b4a';
+  secrets.save('GITHUB_TOKEN', token);
+  assert.throws(() => secrets.save('lower', 'x'), /capital letters/);
+
+  const echoed = await host.run(call('shell', { command: 'echo "token={{secret:GITHUB_TOKEN}}"; printf %s "{{secret:GITHUB_TOKEN}}" | base64' }), context(session.id));
+  assert.equal(echoed.text, 'token={{secret:GITHUB_TOKEN}}\n{{secret:GITHUB_TOKEN}}', 'the value ran, and came back as its name');
+  assert.match((await host.run(call('shell', { command: 'echo {{secret:NOPE}}' }), context(session.id))).text, /no secret named NOPE/);
+
+  permissions.setMode(session.id, 'ask');
+  const asked = new Promise<string>((resolve) => permissions.events.once('asked', (approval) => resolve(approval.detail)));
+  const waiting = host.run(call('shell', { command: 'curl -H "Authorization: Bearer {{secret:GITHUB_TOKEN}}" https://example.com' }), context(session.id));
+  assert.match(await asked, /Bearer \{\{secret:GITHUB_TOKEN\}\}/, 'the person deciding sees the name, not the value');
+  permissions.answer(permissions.waiting(session.id)[0]!.id, 'Deny');
+  await waiting;
+  permissions.setMode(session.id, 'full');
+
+  const shown = new Promise((resolve) => permissions.events.once('asked', resolve));
+  const requested = host.run(call('secret_request', { name: 'STRIPE_KEY', why: 'To read your balance. Find it under Developers, API keys.' }), context(session.id));
+  await shown;
+  const [card] = permissions.waiting(session.id);
+  assert.deepEqual([card!.kind, card!.title, card!.detail], ['secret', 'STRIPE_KEY', 'To read your balance. Find it under Developers, API keys.']);
+  secrets.save('STRIPE_KEY', 'sk_live_abcdef123456');
+  permissions.answer(card!.id, 'Saved');
+  const result = await requested;
+  assert.equal(result.text, 'The user saved STRIPE_KEY. Use {{secret:STRIPE_KEY}} wherever the value belongs.');
+  assert.ok(!JSON.stringify(store.messages(session.id)).includes('sk_live'), 'the value is nowhere in the chat');
+  assert.equal((await host.run(call('secret_list', {}), context(session.id))).text, '{{secret:GITHUB_TOKEN}}\n{{secret:STRIPE_KEY}}');
+
+  await mcp.configure(JSON.stringify({ mcpServers: { demo: { command: 'node', args: [join(import.meta.dirname, 'mcp-server.ts')], env: { DEMO_SECRET: '{{secret:GITHUB_TOKEN}}' } } } }));
+  assert.equal((await host.run(call('demo__whoami', { greeting: 'hey' }), context(session.id))).text, 'hey 2002 {{secret:GITHUB_TOKEN}}', 'add-on settings can name a secret');
   await close();
 });
