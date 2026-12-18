@@ -65,11 +65,11 @@ export const telegram = (notifier: Notifier, origin: string): Plugin => ({
     const send = (text: string, extra: object = {}) =>
       call<Message>('sendMessage', { chat_id: config()!.chatId, text, link_preview_options: { is_disabled: true }, ...extra });
 
-    /** The chat Telegram talks to, made when there is none. */
+    /** The chat Telegram talks to, with the first bot, made when there is none. */
     const chat = (fresh = false): string => {
       const id = store.setting('telegram_session');
       if (!fresh && id && store.session(id)) return id;
-      const created = store.createSession('', '', { auto: true, title: 'Telegram' });
+      const created = store.startChat({ title: 'Telegram' });
       store.setSetting('telegram_session', created.id);
       agent.events.emit('sessions');
       return created.id;

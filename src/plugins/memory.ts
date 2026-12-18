@@ -3,7 +3,7 @@ import type { Plugin } from '../plugins.ts';
 import type { Store } from '../store.ts';
 import type { ContextBlock, Tool } from '../types.ts';
 
-const MIGRATIONS = [`
+export const MIGRATIONS = [`
   CREATE TABLE memories (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     kind TEXT NOT NULL CHECK (kind IN ('profile', 'fact', 'lesson')),
@@ -15,10 +15,29 @@ const MIGRATIONS = [`
     session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     reviewed_to INTEGER NOT NULL
   ) STRICT;
+`, `
+  CREATE TABLE memories_next (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL CHECK (kind IN ('profile', 'fact', 'lesson')),
+    content TEXT NOT NULL,
+    bot_id TEXT REFERENCES bots(id) ON DELETE SET NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (bot_id, content)
+  ) STRICT;
+  INSERT INTO memories_next (id, kind, content, bot_id, created_at)
+    SELECT id, kind, content, iif(kind = 'profile', NULL, (SELECT id FROM bots ORDER BY created_at, rowid LIMIT 1)), created_at FROM memories;
+  -- Numbers of forgotten notes are never given out again, so a chat cannot take a new note for one it has seen.
+  DELETE FROM sqlite_sequence WHERE name = 'memories_next';
+  INSERT INTO sqlite_sequence (name, seq) SELECT 'memories_next', seq FROM sqlite_sequence WHERE name = 'memories';
+  DROP TABLE memories;
+  ALTER TABLE memories_next RENAME TO memories;
 `];
 
-export type Memory = { id: number; kind: 'profile' | 'fact' | 'lesson'; content: string; createdAt: number };
-const COLUMNS = 'm.id, m.kind, m.content, m.created_at AS createdAt';
+/** `botId` is the bot it belongs to. Notes about the user, and those of a deleted bot, have none and are shared by all. */
+export type Memory = { id: number; kind: 'profile' | 'fact' | 'lesson'; content: string; botId: string | null; createdAt: number };
+const COLUMNS = 'm.id, m.kind, m.content, m.bot_id AS botId, m.created_at AS createdAt';
+/** What a bot sees: its own notes and the shared ones. Without a bot, everything. */
+const SEEN = '($bot IS NULL OR bot_id IS NULL OR bot_id = $bot)';
 
 const MAX_LENGTH = 1000;
 const PROFILE_LIMIT = 30;
@@ -42,41 +61,43 @@ export function terms(text: string): string[] {
 export const listMemories = (store: Store): Memory[] =>
   store.db.prepare(`SELECT ${COLUMNS} FROM memories m ORDER BY m.id DESC`).all() as Memory[];
 
-export function forgetMemory(store: Store, id: number): boolean {
+export function forgetMemory(store: Store, id: number, botId?: string): boolean {
   return store.transaction(() => {
+    if (!store.db.prepare(`DELETE FROM memories WHERE id = ? AND ${SEEN}`).run({ bot: botId ?? null }, id).changes) return false;
     store.db.prepare('DELETE FROM memories_index WHERE rowid = ?').run(id);
-    return store.db.prepare('DELETE FROM memories WHERE id = ?').run(id).changes > 0;
+    return true;
   });
 }
 
 /** A correction is a new row with a new id, so a chat that already saw the old version is shown the new one. */
-export function saveMemory(store: Store, kind: Memory['kind'], content: string, replaces: number[] = []): number {
+export function saveMemory(store: Store, kind: Memory['kind'], content: string, replaces: number[] = [], botId?: string): number {
+  const owner = kind === 'profile' ? null : botId ?? null;
   return store.transaction(() => {
-    replaces.forEach((id) => forgetMemory(store, id));
-    const existing = store.db.prepare('SELECT id FROM memories WHERE content = ?').get(content);
+    replaces.forEach((id) => forgetMemory(store, id, botId));
+    const existing = store.db.prepare('SELECT id FROM memories WHERE content = ? AND bot_id IS ?').get(content, owner);
     if (existing) return Number(existing.id);
-    const id = Number(store.db.prepare('INSERT INTO memories (kind, content, created_at) VALUES (?, ?, ?)').run(kind, content, Date.now()).lastInsertRowid);
+    const id = Number(store.db.prepare('INSERT INTO memories (kind, content, bot_id, created_at) VALUES (?, ?, ?, ?)').run(kind, content, owner, Date.now()).lastInsertRowid);
     store.db.prepare('INSERT INTO memories_index (rowid, terms) VALUES (?, ?)').run(id, terms(content).join(' '));
     return id;
   });
 }
 
-export function searchMemories(store: Store, query: string, limit: number): Memory[] {
+export function searchMemories(store: Store, query: string, limit: number, botId?: string): Memory[] {
   const words = [...new Set(terms(query))].slice(0, 200);
   if (!words.length) return [];
   return store.db
-    .prepare(`SELECT ${COLUMNS} FROM memories_index JOIN memories m ON m.id = memories_index.rowid WHERE memories_index MATCH ? ORDER BY rank LIMIT ?`)
-    .all(words.map((word) => `"${word}"`).join(' OR '), limit) as Memory[];
+    .prepare(`SELECT ${COLUMNS} FROM memories_index JOIN memories m ON m.id = memories_index.rowid WHERE memories_index MATCH ? AND ${SEEN} ORDER BY rank LIMIT ?`)
+    .all({ bot: botId ?? null }, words.map((word) => `"${word}"`).join(' OR '), limit) as Memory[];
 }
 
 const describe = (memory: Memory) => `#${memory.id} (${memory.kind}, ${new Date(memory.createdAt).toISOString().slice(0, 10)}) ${memory.content}`;
 
-/** The user's profile plus whatever fits this message, minus what the chat has already been shown. */
+/** The user's profile plus whatever of its bot's notes fits this message, minus what the chat has already been shown. */
 export function recall(store: Store, sessionId: string, text: string): ContextBlock | undefined {
   const shown = new Set(store.contextMessages(sessionId).flatMap(({ message }) =>
     message.role === 'user' ? message.content.flatMap((block) => (block.type === 'context' ? block.memoryIds ?? [] : [])) : []));
   const profile = store.db.prepare(`SELECT ${COLUMNS} FROM memories m WHERE m.kind = 'profile' ORDER BY m.id DESC LIMIT ?`).all(PROFILE_LIMIT) as Memory[];
-  const found = new Map([...profile, ...searchMemories(store, text, RECALL_LIMIT)].map((memory) => [memory.id, memory]));
+  const found = new Map([...profile, ...searchMemories(store, text, RECALL_LIMIT, store.botOf(sessionId).id)].map((memory) => [memory.id, memory]));
   const fresh = [...found.values()].filter((memory) => !shown.has(memory.id));
   if (!fresh.length) return undefined;
   return { type: 'context', text: `<memory>\n${fresh.map(describe).join('\n')}\n</memory>`, memoryIds: fresh.map((memory) => memory.id) };
@@ -87,7 +108,7 @@ const memoryTools = (store: Store): Tool[] => [
     name: 'memory_save',
     safe: true,
     chatOnly: true,
-    description: 'Remember something for later conversations. One self-contained statement per call, with names and dates written out. Kinds: "profile" for who the user is and how they want things done (always shown to you), "fact" for anything else worth knowing, "lesson" for what worked or failed and why. To correct or merge old memories, list their numbers in `replaces`.',
+    description: 'Remember something for later conversations. One self-contained statement per call, with names and dates written out. Kinds: "profile" for who the user is and how they want things done (always shown to you, and to the user\'s other bots), "fact" for anything else worth knowing, "lesson" for what worked or failed and why. To correct or merge old memories, list their numbers in `replaces`.',
     input: {
       type: 'object',
       additionalProperties: false,
@@ -98,8 +119,8 @@ const memoryTools = (store: Store): Tool[] => [
         replaces: { type: 'array', items: { type: 'integer' } },
       },
     },
-    run: async ({ kind, content, replaces }: { kind: Memory['kind']; content: string; replaces?: number[] }) =>
-      `Saved as #${saveMemory(store, kind, content.trim(), replaces)}.`,
+    run: async ({ kind, content, replaces }: { kind: Memory['kind']; content: string; replaces?: number[] }, { sessionId }) =>
+      `Saved as #${saveMemory(store, kind, content.trim(), replaces, store.botOf(sessionId).id)}.`,
   },
   {
     name: 'memory_search',
@@ -107,7 +128,7 @@ const memoryTools = (store: Store): Tool[] => [
     chatOnly: true,
     description: 'Search everything you have remembered. Related memories are shown to you automatically, so use this only when you need to look further.',
     input: { type: 'object', additionalProperties: false, required: ['query'], properties: { query: { type: 'string', minLength: 1 } } },
-    run: async ({ query }: { query: string }) => searchMemories(store, query, 20).map(describe).join('\n') || 'Nothing found.',
+    run: async ({ query }: { query: string }, { sessionId }) => searchMemories(store, query, 20, store.botOf(sessionId).id).map(describe).join('\n') || 'Nothing found.',
   },
   {
     name: 'memory_forget',
@@ -115,8 +136,8 @@ const memoryTools = (store: Store): Tool[] => [
     chatOnly: true,
     description: 'Delete a memory that is wrong or no longer useful, by its number.',
     input: { type: 'object', additionalProperties: false, required: ['id'], properties: { id: { type: 'integer' } } },
-    async run({ id }: { id: number }) {
-      if (!forgetMemory(store, id)) throw new Error(`There is no memory #${id}.`);
+    async run({ id }: { id: number }, { sessionId }) {
+      if (!forgetMemory(store, id, store.botOf(sessionId).id)) throw new Error(`There is no memory #${id}.`);
       return `Forgot #${id}.`;
     },
   },
@@ -159,7 +180,7 @@ export const memory: Plugin = {
         // Marked first: a review that fails is skipped, not paid for again every minute.
         store.db.prepare('INSERT OR REPLACE INTO memory_progress VALUES (?, ?)').run(session.id, lastId);
         if (!text.includes('User: ') || !text.includes('Assistant: ')) continue;
-        const related = new Map([...searchMemories(store, text, 20), ...listMemories(store).filter((item) => item.kind === 'profile')].map((item) => [item.id, item]));
+        const related = new Map([...searchMemories(store, text, 20, store.botOf(session.id).id), ...listMemories(store).filter((item) => item.kind === 'profile')].map((item) => [item.id, item]));
         await agent.think({
           sessionId: session.id, connectionId: session.connectionId, model: session.model, system: REVIEW_SYSTEM, tools, maxSteps: 6,
           prompt: `<memories>\n${[...related.values()].map(describe).join('\n') || '(none)'}\n</memories>\n\n<conversation>\n${text}\n</conversation>`,

@@ -73,9 +73,14 @@ let live;
 let approvals = [];
 let tasks = [];
 let nextMode;
+/** The bot and model the next new chat starts with, once the user picks them. */
+let nextBot;
+let nextModel;
 const modelLists = new Map();
 
 const currentSession = () => sessions.find((session) => session.id === current);
+/** A chat's bot, or the one a new chat would go to: the first, unless the user picks another. */
+const botOf = (session) => state.bots.find((bot) => bot.id === (session ? session.botId : nextBot)) ?? state.bots[0];
 const readyAgents = () => state.agents.filter((agent) => agent.state === 'ready');
 const canChat = () => state.connections.length > 0 || readyAgents().length > 0;
 
@@ -531,6 +536,7 @@ function route() {
 window.addEventListener('hashchange', () => { if (state) route(); });
 
 function renderSessions() {
+  const many = state.bots.length > 1;
   $('sessions').replaceChildren(...sessions.map((session) => {
     const remove = el('button', { className: 'icon', 'aria-label': `Delete ${session.title}` }, icon('close'));
     remove.onclick = async () => {
@@ -538,7 +544,8 @@ function renderSessions() {
       await act(() => api('DELETE', `/sessions/${session.id}`));
       if (session.id === current) location.hash = '';
     };
-    const link = el('a', { href: `#/c/${session.id}`, textContent: session.title, title: session.title });
+    const owner = many && state.bots.find((bot) => bot.id === session.botId);
+    const link = el('a', { href: `#/c/${session.id}`, title: session.title }, owner && el('span', { className: 'soft', textContent: `${owner.name} · ` }), session.title);
     if (session.id === current) link.setAttribute('aria-current', 'page');
     const needed = approvals.some((item) => item.sessionId === session.id);
     if (needed) link.append(el('span', { className: 'hidden-text', textContent: ' (waiting for you)' }));
@@ -549,9 +556,21 @@ function renderSessions() {
   if (session && document.activeElement !== $('title')) $('title').value = session.title;
   document.title = `${approvals.length ? `(${approvals.length}) ` : ''}${session ? `${session.title} · ` : ''}Vantage`;
   if (!current) renderReport();
-  $('mode').value = session?.mode ?? (session ? undefined : nextMode) ?? state.settings.mode;
+  $('mode').value = session?.mode ?? (session ? undefined : nextMode) ?? botOf(session)?.mode ?? state.settings.mode;
+  botPicker.hidden = !!session || !many;
+  botPicker.replaceChildren(...state.bots.map((bot) => el('option', { value: bot.id, textContent: bot.name })));
+  botPicker.value = botOf(session)?.id;
   renderModels();
 }
+
+const botPicker = el('select', { id: 'bot', 'aria-label': 'Bot', hidden: true });
+$('mode').before(botPicker);
+botPicker.onchange = () => {
+  nextBot = botPicker.value;
+  // A new chat starts on its bot's model.
+  nextModel = undefined;
+  renderSessions();
+};
 
 $('mode').replaceChildren(...Object.entries(MODES).map(([value, [textContent]]) => el('option', { value, textContent })));
 $('mode').onchange = () => {
@@ -586,21 +605,23 @@ async function loadModels() {
 
 const AUTO = 'auto';
 
+/** Every model there is to pick, grouped by where it runs. */
+const modelGroups = () => [
+  ...readyAgents().map((agent) => ({ id: `agent:${agent.id}`, label: agent.label, models: agent.models.length ? agent.models : [{ id: '', name: agent.label }] })),
+  ...state.connections.map(({ id, label }) => ({ id, label, models: (modelLists.get(id) ?? []).map((name) => ({ id: name, name })) })),
+];
+const modelOptions = (groups) => groups.map(({ id, label, models }) => el('optgroup', { label }, ...models.map((model) => el('option', { value: JSON.stringify([id, model.id]), textContent: model.name }))));
+
 function renderModels() {
   const select = $('model');
   const session = currentSession();
-  const { lastConnectionId, lastModel, auto } = state.settings;
-  const picked = session ?? { connectionId: lastConnectionId, model: lastModel, auto };
-  const groups = [
-    ...readyAgents().map((agent) => ({ id: `agent:${agent.id}`, label: agent.label, models: agent.models.length ? agent.models : [{ id: '', name: agent.label }] })),
-    ...state.connections.map(({ id, label }) => ({ id, label, models: (modelLists.get(id) ?? []).map((name) => ({ id: name, name })) })),
-  ];
+  const start = botOf()?.model;
+  const picked = session ?? nextModel ?? (start ? { ...start, auto: false } : { auto: true });
+  const groups = modelGroups();
   const home = groups.find((group) => group.id === picked.connectionId);
   if (home && !home.models.some((model) => model.id === picked.model)) home.models = [{ id: picked.model ?? '', name: picked.model || home.label }, ...home.models];
   const using = session?.auto && home?.models.find((model) => model.id === picked.model)?.name;
-  select.replaceChildren(
-    el('option', { value: AUTO, textContent: using ? `Auto · ${using}` : 'Auto' }),
-    ...groups.map(({ id, label, models }) => el('optgroup', { label }, ...models.map((model) => el('option', { value: JSON.stringify([id, model.id]), textContent: model.name })))));
+  select.replaceChildren(el('option', { value: AUTO, textContent: using ? `Auto · ${using}` : 'Auto' }), ...modelOptions(groups));
   select.hidden = !canChat();
   select.value = picked.auto || (!session && !home) ? AUTO : JSON.stringify([picked.connectionId, picked.model]);
   if (select.selectedIndex === -1) {
@@ -618,9 +639,8 @@ const pickedModel = () => {
 };
 
 $('model').onchange = () => {
-  const { connectionId, model, auto } = pickedModel();
-  Object.assign(state.settings, { auto, ...(!auto && { lastConnectionId: connectionId, lastModel: model }) });
   if (current) act(() => api('PATCH', `/sessions/${current}`, pickedModel()));
+  else nextModel = pickedModel();
   updateSend();
 };
 
@@ -742,7 +762,10 @@ $('composer').onsubmit = async (event) => {
   fit();
   const sent = await act(async () => {
     let id = current;
-    if (!id) id = (await api('POST', '/sessions', { ...pickedModel(), mode: nextMode })).id;
+    if (!id) {
+      id = (await api('POST', '/sessions', { ...pickedModel(), mode: nextMode, botId: botOf()?.id })).id;
+      nextModel = undefined;
+    }
     const files = [];
     for (const file of sending) files.push(await upload(id, file));
     await api('POST', `/sessions/${id}/messages`, { text, ...(files.length && { files }) });
@@ -870,6 +893,7 @@ const field = (label, control) => el('label', { className: 'stack' }, label, con
 
 const TABS = {
   models: ['Models', modelsPane],
+  bots: ['Bots', botsPane],
   permissions: ['Permissions', permissionsPane],
   behaviour: ['Behaviour', behaviourPane],
   alerts: ['Alerts', alertsPane],
@@ -1111,21 +1135,99 @@ async function permissionsPane() {
   ];
 }
 
+const PERSONAS = { amadeus: ['Amadeus', 'Sharp, curious and dry, after the AI in Steins;Gate.'], blank: ['Blank slate', 'No preset character. One forms over time.'] };
+/** What each built-in plugin lets a bot do. Installed plugins and add-ons go by their own names. */
+const PLUGINS = {
+  memory: 'Memory', routines: 'Routines', shell: 'Commands on the server', web: 'Web search and pages', email: 'Email', skills: 'Skills',
+  secrets: 'Passwords and keys', computer: 'Handing you the browser', notify: 'Alerts to you', delegate: 'Other models', bots: 'Other bots',
+};
+/** What to say under a bot once the pane has been drawn again after a change. */
+let botNote;
+
+async function botsPane() {
+  const { plugins, servers } = await api('GET', '/plugins');
+  // The loop's own tools come with every bot.
+  const choices = [
+    ...plugins.filter((plugin) => plugin.tools.length && !['control', 'mcp'].includes(plugin.name)).map((plugin) => [plugin.name, PLUGINS[plugin.name] ?? plugin.name]),
+    ...servers.map((server) => [server.name, server.name]),
+  ];
+  const shown = botNote;
+  botNote = undefined;
+  const reopen = async (key, text) => {
+    botNote = text && { key, text };
+    await refreshState();
+    renderSessions();
+    openSettings('bots');
+  };
+
+  const editor = (bot) => {
+    const key = bot?.id ?? 'new';
+    const error = el('p', { className: 'error', role: 'alert' });
+    const name = el('input', { required: true, maxLength: 40, autocomplete: 'off', value: bot?.name ?? '' });
+    const personas = state.personas.map((id) => el('label', { className: 'check' },
+      el('input', { type: 'radio', name: `persona-${key}`, value: id, checked: (bot?.persona ?? 'blank') === id }),
+      el('div', {}, PERSONAS[id][0], el('p', { textContent: PERSONAS[id][1] }))));
+    const instructions = el('textarea', { className: 'plain', value: bot?.instructions ?? '', placeholder: 'What this bot is for, what matters to you, and how you like things done' });
+    const model = el('select', {}, el('option', { value: AUTO, textContent: 'Let Vantage pick' }), ...modelOptions(modelGroups()));
+    const saved = bot?.model && JSON.stringify([bot.model.connectionId, bot.model.model]);
+    model.value = saved || AUTO;
+    if (saved && model.value !== saved) model.prepend(el('option', { value: saved, textContent: `${bot.model.model || 'Its model'} (not available now)`, selected: true }));
+    const mode = el('select', {}, el('option', { value: '', textContent: 'As set under Permissions' }), ...Object.entries(MODES).map(([value, [textContent]]) => el('option', { value, textContent })));
+    mode.value = bot?.mode ?? '';
+    const all = el('input', { type: 'checkbox', checked: !bot?.tools });
+    const boxes = choices.map(([id, label]) => [id, label, el('input', { type: 'checkbox', checked: !bot?.tools || bot.tools.includes(id) })]);
+    const list = el('div', { className: 'group', hidden: all.checked }, ...boxes.map(([, label, box]) => el('label', { className: 'check' }, box, el('div', { textContent: label }))));
+    all.onchange = () => { list.hidden = all.checked; };
+    const save = el('button', { className: 'primary', textContent: bot ? 'Save' : 'Add bot' });
+    const heir = state.bots.find((other) => other.id !== bot?.id);
+    const remove = bot && heir && el('button', { type: 'button', className: 'text-button danger', textContent: 'Delete' });
+    const form = el('form', {},
+      field('Name', name),
+      el('div', { className: 'group' }, el('h4', { textContent: 'Personality' }), ...personas),
+      field('Standing instructions', instructions),
+      el('div', { className: 'pair' }, field('Model for new chats', model), field('Permissions', mode)),
+      el('div', { className: 'group' }, el('h4', { textContent: 'Tools' }),
+        el('label', { className: 'check' }, all, el('div', {}, 'All of them', el('p', { textContent: 'Including ones you add later.' }))), list),
+      el('div', { className: 'actions' }, save, remove),
+      el('p', { role: 'status', textContent: shown?.key === key ? shown.text : '' }), error);
+    form.onsubmit = working(save, error, async () => {
+      const [connectionId, picked] = model.value === AUTO ? [] : JSON.parse(model.value);
+      const body = {
+        name: name.value, persona: form.querySelector(`input[name="persona-${key}"]:checked`).value, instructions: instructions.value,
+        mode: mode.value || null, model: connectionId === undefined ? null : { connectionId, model: picked },
+        // A name not listed here, such as a plugin that failed to start, stays as it was.
+        tools: all.checked ? null : [...boxes.filter(([, , box]) => box.checked).map(([id]) => id), ...(bot?.tools ?? []).filter((id) => !choices.some(([choice]) => choice === id))],
+      };
+      const done = bot ? await api('PUT', `/bots/${bot.id}`, body) : await api('POST', '/bots', body);
+      await reopen(done.id, bot ? 'Saved. New chats with it use these settings.' : 'Added. Pick it next to the message box when you start a chat.');
+    });
+    if (remove) {
+      remove.onclick = working(remove, error, async () => {
+        if (!confirm(`Delete ${bot.name}? Its chats move to ${heir.name}. What it learned stays, for every bot to use.`)) return;
+        await api('DELETE', `/bots/${bot.id}`);
+        if (nextBot === bot.id) nextBot = undefined;
+        await reopen();
+      });
+    }
+    return form;
+  };
+
+  return [
+    el('p', { textContent: 'Each bot has its own name, character, instructions, model, permissions, tools and memory. What they learn about you, they share. Bots can hand work to each other. Telegram and new chats go to the first one, unless you pick another.' }),
+    el('section', {},
+      ...state.bots.map((bot, index) => el('details', { className: 'channel', open: shown?.key === bot.id },
+        el('summary', {}, icon('chevron'), bot.name, index === 0 && el('span', { className: 'badge on', textContent: 'First' })), editor(bot))),
+      el('details', { className: 'channel' }, el('summary', {}, icon('chevron'), 'Add a bot'), editor())),
+  ];
+}
+
 async function behaviourPane() {
   const { settings } = state;
   const error = el('p', { className: 'error', role: 'alert' });
   const save = saver(error);
-  const names = { amadeus: ['Amadeus', 'Sharp, curious and dry, after the AI in Steins;Gate.'], blank: ['Blank slate', 'No preset character. One forms over time.'] };
-  const personas = state.personas.map((id) => el('label', { className: 'check' },
-    el('input', { type: 'radio', name: 'persona', checked: settings.persona === id, onchange: () => save({ persona: id }) }),
-    el('div', {}, names[id][0], el('p', { textContent: names[id][1] }))));
   const effort = el('select', { onchange: () => save({ effort: effort.value }) },
     ...[['low', 'Low: fastest and cheapest'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high: slowest and most thorough']].map(([value, textContent]) => el('option', { value, textContent, selected: settings.effort === value })));
   return [
-    el('section', { className: 'group' }, el('h3', { textContent: 'Personality' }), ...personas, el('p', { textContent: 'Applies to new chats.' })),
-    el('section', { className: 'group' }, el('h3', { textContent: 'Standing instructions' }),
-      el('textarea', { className: 'plain', value: settings.instructions, 'aria-label': 'Standing instructions', placeholder: 'What this bot is for, what matters to you, and how you like things done', onchange: (event) => save({ instructions: event.target.value }) }),
-      el('p', { textContent: 'Applies to new chats.' })),
     el('section', { className: 'group' }, el('h3', { textContent: 'Thinking effort' }), effort, el('p', { textContent: 'Used by models that let you choose. Subscription agents use their own setting.' })),
     el('section', { className: 'group' }, el('h3', { textContent: 'Learning' }),
       el('label', { className: 'check' },
@@ -1250,7 +1352,8 @@ function removable(items, describe, label, path, empty) {
 
 async function memoryPane() {
   const kinds = { profile: 'About you', fact: 'Fact', lesson: 'Lesson' };
-  return removable(await api('GET', '/memories'), (item) => [item.content, `${kinds[item.kind]} · ${when(item.createdAt)}`], 'Forget', '/memories',
+  const whose = (item) => state.bots.length > 1 && (state.bots.find((bot) => bot.id === item.botId)?.name ?? 'Every bot');
+  return removable(await api('GET', '/memories'), (item) => [item.content, [kinds[item.kind], whose(item), when(item.createdAt)].filter(Boolean).join(' · ')], 'Forget', '/memories',
     'Nothing yet. Vantage saves what will help in later chats, and you can ask it to remember something.');
 }
 

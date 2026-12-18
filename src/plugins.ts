@@ -148,13 +148,15 @@ export class PluginHost {
   }
 
   /** Sorted, so the same tools always make the same prompt prefix and providers can cache it. */
-  specs(): ToolSpec[] {
-    return this.tools().map(({ name, description, input }) => ({ name, description, input }))
+  specs(only?: string[] | null): ToolSpec[] {
+    return this.tools(only).map(({ name, description, input }) => ({ name, description, input }))
       .sort((a, b) => (a.name < b.name ? -1 : 1));
   }
 
-  tools(): Tool[] {
-    return [...this.#loaded.values()].flatMap((entry) => entry.tools);
+  /** `only` names plugins and add-ons, as a bot's list does. An add-on's tools are named `<add-on>__<tool>`. */
+  tools(only?: string[] | null): Tool[] {
+    return [...this.#loaded.values()].flatMap((entry) => (!only || only.includes(entry.name) ? entry.tools
+      : entry.tools.filter((tool) => only.includes(tool.name.split('__')[0]!))));
   }
 
   contribute(sessionId: string, text: string): ContextBlock[] {

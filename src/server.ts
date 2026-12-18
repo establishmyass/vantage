@@ -12,7 +12,7 @@ import type { Config } from './config.ts';
 import { fileSize, MAX_PICTURE, MAX_UPLOAD, pictureType, readWorkspaceFile, saveUpload, streamWorkspaceFile, workspacePath } from './files.ts';
 import { errorText, log } from './log.ts';
 import { MODES, SAVED, type Permissions } from './permissions.ts';
-import { PERSONAS, persona } from './persona.ts';
+import { PERSONAS, type Persona } from './persona.ts';
 import type { PluginHost } from './plugins.ts';
 import { checkAccount, emailAccount, type Account } from './plugins/email.ts';
 import type { McpPlugin } from './plugins/mcp.ts';
@@ -24,7 +24,7 @@ import { braveKey, checkBraveKey } from './plugins/web.ts';
 import { PRESETS, type Models } from './providers/index.ts';
 import { Throttle, TwoFactor } from './security.ts';
 import { NAME, type Secrets } from './secrets.ts';
-import type { Store } from './store.ts';
+import type { Bot, Store } from './store.ts';
 import type { Tasks } from './tasks.ts';
 import type { AgentEvent, Protocol } from './types.ts';
 
@@ -165,6 +165,38 @@ function alertConfig(channel: Channel, body: Record<string, unknown>, saved: Cha
   };
 }
 
+/** Checks a bot's settings. Fields left out stay as they are. */
+function botChange(body: Record<string, unknown>, others: Bot[], models: Models): Partial<Omit<Bot, 'id' | 'createdAt'>> {
+  const change: Partial<Omit<Bot, 'id' | 'createdAt'>> = {};
+  if (body.name !== undefined) {
+    const name = text(body, 'name');
+    if (name.length > 40) throw new HttpError(400, 'Keep the name to 40 characters.');
+    if (others.some((bot) => bot.name.toLowerCase() === name.toLowerCase())) throw new HttpError(400, 'Another bot has this name. Bots find each other by name, so pick another.');
+    change.name = name;
+  }
+  if (body.persona !== undefined) change.persona = oneOf(text(body, 'persona'), Object.keys(PERSONAS) as Persona[], 'persona');
+  if (body.instructions !== undefined) {
+    if (typeof body.instructions !== 'string') throw new HttpError(400, '"instructions" is text.');
+    change.instructions = body.instructions.trim().slice(0, 20_000);
+  }
+  if (body.mode !== undefined) change.mode = body.mode === null ? null : oneOf(String(body.mode), MODES, 'mode');
+  if (body.model !== undefined) {
+    const { connectionId, model } = (body.model ?? {}) as Record<string, unknown>;
+    if (body.model !== null && (typeof connectionId !== 'string' || typeof model !== 'string' || !models.exists(connectionId))) {
+      throw new HttpError(400, 'Pick a model that is connected, or none to let Vantage pick.');
+    }
+    change.model = body.model === null ? null : { connectionId: connectionId as string, model: model as string };
+  }
+  if (body.tools !== undefined) {
+    const list = body.tools;
+    if (list !== null && (!Array.isArray(list) || list.length > 200 || list.some((name) => typeof name !== 'string' || !/^[\w-]{1,64}$/.test(name)))) {
+      throw new HttpError(400, '"tools" is a list of plugin and add-on names, or null for all of them.');
+    }
+    change.tools = list === null ? null : [...new Set(list as string[])];
+  }
+  return change;
+}
+
 export type Services = {
   config: Config; store: Store; models: Models; agent: Agent; agents: Agents; secrets: Secrets; browser: Browser;
   permissions: Permissions; tasks: Tasks; plugins: PluginHost; mcp: McpPlugin; notifier: Notifier;
@@ -198,6 +230,11 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     if (!session) throw new HttpError(404, 'This chat no longer exists.');
     return session;
   };
+  const requireBot = (id: string) => {
+    const bot = store.bot(id);
+    if (!bot) throw new HttpError(404, 'This bot no longer exists.');
+    return bot;
+  };
 
   /** Which model and permission mode a chat should use, remembered as the starting point for the next one. */
   const chosen = (body: Record<string, unknown>) => {
@@ -218,10 +255,9 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     agents: agents.states(),
     presets: PRESETS,
     personas: Object.keys(PERSONAS),
+    bots: store.bots(),
     settings: {
       mode: MODES.find((mode) => mode === store.setting('mode')) ?? 'full',
-      persona: persona(store),
-      instructions: store.setting('instructions') ?? '',
       limitSteps: store.limit('steps') ?? null,
       limitTokens: store.limit('tokens') ?? null,
       effort: store.setting('effort') ?? 'high',
@@ -240,9 +276,12 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     ['GET', /^\/api\/state$/, state],
 
     ['POST', /^\/api\/sessions$/, ({ body }) => {
+      const botId = optionalText(body, 'botId');
+      if (botId) requireBot(botId);
       const { connectionId = '', model = '', auto, mode } = chosen(body);
-      if (!auto && !connectionId) throw new HttpError(400, 'Pick a model first.');
-      const session = store.createSession(auto ? '' : connectionId, auto ? '' : model, { auto, mode });
+      if (auto === false && !connectionId) throw new HttpError(400, 'Pick a model first.');
+      // With no model named, the chat starts on its bot's.
+      const session = auto || connectionId ? store.createSession(auto ? '' : connectionId, auto ? '' : model, { auto, mode, botId }) : store.startChat({ botId, mode });
       agent.events.emit('sessions');
       return session;
     }],
@@ -279,6 +318,24 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       agent.wake(id!, true);
     }],
     ['POST', /^\/api\/sessions\/([\w-]+)\/stop$/, ({ params: [id] }) => agent.stop(id!)],
+
+    ['POST', /^\/api\/bots$/, ({ body }) => {
+      const { name = text(body, 'name'), ...rest } = botChange(body, store.bots(), models);
+      return store.addBot({ persona: 'blank', instructions: '', mode: null, model: null, tools: null, ...rest, name });
+    }],
+    ['PUT', /^\/api\/bots\/([\w-]+)$/, ({ params: [id], body }) => {
+      requireBot(id!);
+      return store.updateBot(id!, botChange(body, store.bots().filter((bot) => bot.id !== id), models));
+    }],
+    ['DELETE', /^\/api\/bots\/([\w-]+)$/, ({ params: [id] }) => {
+      requireBot(id!);
+      try {
+        store.deleteBot(id!);
+      } catch (error) {
+        throw new HttpError(400, errorText(error));
+      }
+      agent.events.emit('sessions');
+    }],
 
     ['POST', /^\/api\/approvals\/([\w.:-]+)$/, ({ params: [id], body }) => {
       const asked = permissions.waiting().find((approval) => approval.id === id);
@@ -356,8 +413,8 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       if (mode) store.setSetting('mode', oneOf(mode, MODES, 'mode'));
       if (steps !== undefined) store.setSetting('limit_steps', steps);
       if (tokens !== undefined) store.setSetting('limit_tokens', tokens);
-      if (typeof body.instructions === 'string') store.setSetting('instructions', body.instructions.trim().slice(0, 20_000));
-      if (chosenPersona) store.setSetting('persona', oneOf(chosenPersona, Object.keys(PERSONAS), 'persona'));
+      // The setup in the terminal picks the first bot's personality.
+      if (chosenPersona) store.updateBot(store.bots()[0]!.id, { persona: oneOf(chosenPersona, Object.keys(PERSONAS) as Persona[], 'persona') });
       if (effort) store.setSetting('effort', oneOf(effort, ['low', 'medium', 'high', 'xhigh'], 'effort'));
       if (typeof body.reviewMemory === 'boolean') store.setSetting('review_memory', body.reviewMemory ? 'on' : 'off');
       if (timezone) store.setSetting('timezone', oneOf(timezone, [...Intl.supportedValuesOf('timeZone'), 'UTC'], 'timezone'));

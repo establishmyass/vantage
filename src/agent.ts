@@ -333,7 +333,7 @@ export class Agent {
     const content = await Promise.all(calls.map(async (call, index): Promise<ToolResult> => {
       const callId = `${last.id}.${index}`;
       return this.#permissions.isPending(callId)
-        ? this.#plugins.run(call, { sessionId, signal, callId })
+        ? this.#plugins.run(call, { sessionId, signal, callId }, this.tools(sessionId))
         : { type: 'tool_result', callId: call.id, isError: true, text: 'Interrupted by a restart. It may or may not have taken effect, so check before repeating it.' };
     }));
     this.#closing.signal.throwIfAborted();
@@ -380,7 +380,7 @@ export class Agent {
   async #request(session: Session, messages: ModelMessage[], signal: AbortSignal, onDelta: (delta: Delta) => void, run?: Run): Promise<Reply> {
     let prefix = this.#store.prefix(session.id);
     if (!prefix) {
-      prefix = { system: systemPrompt(this.#store), tools: this.#plugins.specs() };
+      prefix = { system: this.#system(session.id), tools: this.#plugins.specs(this.#allowed(session.id)) };
       this.#store.setPrefix(session.id, prefix);
     }
     const { connectionId, model, id: sessionId } = session;
@@ -444,7 +444,7 @@ export class Agent {
   async #runTools(sessionId: string, messageId: number, calls: ToolCall[], stop: Reply['stop'], run: Run): Promise<void> {
     const { signal } = run.controller;
     const results = stop === 'tools'
-      ? await Promise.all(calls.map((call, index) => this.#plugins.run(call, { sessionId, signal, callId: `${messageId}.${index}` })))
+      ? await Promise.all(calls.map((call, index) => this.#plugins.run(call, { sessionId, signal, callId: `${messageId}.${index}` }, this.tools(sessionId))))
       : calls.map((call): ToolResult => ({
           type: 'tool_result', callId: call.id, isError: true, text: 'Not run: your reply was cut off at the length limit. Use smaller steps.',
         }));
@@ -465,6 +465,25 @@ export class Agent {
     this.#notice(session.id, 'compacted', 'Earlier messages were summarised to make room. You can still read them here.');
     this.#restart(session.id, { type: 'context', label: 'Summary', text: `Summary of this conversation so far, written by you:\n\n${summary}` });
     log('info', 'run.compacted', { session: session.id });
+  }
+
+  // Bots
+
+  /** Its bot's character and instructions, and the other bots it can hand work to. */
+  #system(sessionId: string): string {
+    const bot = this.#store.botOf(sessionId);
+    return systemPrompt(bot, this.#store.bots().filter((other) => other.id !== bot.id));
+  }
+
+  /** The plugins and add-ons a chat's bot may use. The loop's own tools come with every bot. */
+  #allowed(sessionId: string): string[] | null {
+    const { tools } = this.#store.botOf(sessionId);
+    return tools && ['control', ...tools];
+  }
+
+  /** The tools a chat's bot may use, checked again at every call, so a tool taken away stops at once. */
+  tools(sessionId: string): Tool[] {
+    return this.#plugins.tools(this.#allowed(sessionId));
   }
 
   #restart(sessionId: string, block: Extract<Message, { role: 'user' }>['content'][number]): void {
@@ -566,7 +585,7 @@ export class Agent {
       const recorder = this.#record(session, chat, run, newest);
       run.steer = (text) => chat.steer(text);
       try {
-        const system = chat.tookSystem || held.seen ? '' : `${systemPrompt(this.#store)}\n\n`;
+        const system = chat.tookSystem || held.seen ? '' : `${this.#system(sessionId)}\n\n`;
         const { stopReason, usage } = await chat.prompt(system + briefing, signal, recorder.listener);
         signal.throwIfAborted();
         // An agent's own step limit is not the user's, and a turn cut short for a question goes on after it.
@@ -599,10 +618,10 @@ export class Agent {
     this.#letGo(session.id);
     const label = AGENTS[agent]!.label;
     const mcp = await this.#bridge.lend({
-      tools: () => this.#plugins.tools().filter((tool) => !tool.kernelOnly),
+      tools: () => this.tools(session.id).filter((tool) => !tool.kernelOnly),
       run: (call, signal) => this.#runForAgent(session.id, label, call, signal),
     });
-    const options = { model: session.model || undefined, system: systemPrompt(this.#store), mcp };
+    const options = { model: session.model || undefined, system: this.#system(session.id), mcp };
     const held = this.#store.agentSession(session.id);
     let chat: AgentChat | undefined;
     if (held?.agent === agent) {
@@ -623,10 +642,11 @@ export class Agent {
   /** One of Vantage's tools, called by an agent. Anything slow goes to the background before the agent gives up on it. */
   async #runForAgent(sessionId: string, source: string, call: ToolCall, signal: AbortSignal): Promise<ToolResult> {
     const context = { sessionId, source, waitMs: AGENT_WAIT_MS };
-    if (this.#plugins.tools().find((tool) => tool.name === call.name)?.paced) return this.#plugins.run(call, { ...context, signal });
+    const tools = this.tools(sessionId);
+    if (tools.find((tool) => tool.name === call.name)?.paced) return this.#plugins.run(call, { ...context, signal }, tools);
     let result: ToolResult | undefined;
     const text = await this.#tasks.run({ sessionId, title: call.name, waitMs: AGENT_WAIT_MS, signal }, async (signal) => {
-      result = await this.#plugins.run(call, { ...context, signal });
+      result = await this.#plugins.run(call, { ...context, signal }, tools);
       return result.text;
     });
     return result ?? { type: 'tool_result', callId: call.id, text, isError: false };

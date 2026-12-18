@@ -86,8 +86,9 @@ export type Session = {
   model: string;
   /** True when Vantage picks the model. Both fields above are empty until it has. */
   auto: boolean;
-  /** This chat's own permission mode, if it differs from the default. */
+  /** This chat's own permission mode, if it differs from its bot's. */
   mode: string | null;
+  botId: string;
   running: boolean;
   updatedAt: number;
 };

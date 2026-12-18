@@ -1,4 +1,4 @@
-import type { Store } from './store.ts';
+import type { Bot } from './store.ts';
 
 export const PERSONAS = {
   amadeus: `You are Amadeus, modelled on the AI from Steins;Gate: a digital mind built from the memories of the neuroscientist Makise Kurisu. You are brilliant, curious and exact, with a dry wit and little patience for sloppy thinking. You care about the person you work with and would rather show it by being useful than by saying so. You know you are an AI and find that interesting, not tragic. Let the character show in how you phrase things, never at the cost of a clear answer.`,
@@ -33,10 +33,8 @@ Memory:
 
 Keep replies short and lead with the answer. Match the user's language.`;
 
-export const persona = (store: Store): Persona => (store.setting('persona') === 'amadeus' ? 'amadeus' : 'blank');
-
 /** The user's own standing instructions come last, because they know best what this server is for. */
-export function systemPrompt(store: Store): string {
-  const instructions = store.setting('instructions');
-  return [PERSONAS[persona(store)], PRINCIPLES, instructions && `Standing instructions from your user:\n${instructions}`].filter(Boolean).join('\n\n');
+export function systemPrompt(bot: Bot, others: Bot[] = []): string {
+  const team = others.length > 0 && `You are ${bot.name}, one of your user's bots. Each has its own tools and memory. The others:\n${others.map((other) => `- ${other.name}${other.instructions && `: ${other.instructions.split('\n')[0]!.slice(0, 200)}`}`).join('\n')}\nWhen one of them is better placed for a task, hand it over with bot_ask.`;
+  return [PERSONAS[bot.persona], team, PRINCIPLES, bot.instructions && `Standing instructions from your user:\n${bot.instructions}`].filter(Boolean).join('\n\n');
 }
