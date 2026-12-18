@@ -228,7 +228,7 @@ time { font-variant-numeric: tabular-nums; }
 .files span { color: var(--soft); font-size: 12px; }
 .picture { align-self: flex-end; display: block; max-width: min(320px, 70%); }
 .picture img { display: block; max-width: 100%; max-height: 320px; border-radius: 14px; box-shadow: 0 0 0 1px var(--line); }
-.tools select { flex: 0 1 auto; width: auto; min-width: 0; max-width: 240px; padding: 4px 6px; border: 0; border-radius: 7px; background: none; color: var(--soft); font-size: 13px; text-overflow: ellipsis; }
+.tools select { flex: 0 1 auto; width: auto; field-sizing: content; min-width: 0; max-width: 240px; padding: 4px 5px; border: 0; border-radius: 7px; background: none; color: var(--soft); font-size: 13px; text-overflow: ellipsis; }
 .tools select :is(option, optgroup) { background: var(--raised); color: var(--text); }
 .tools #bot { flex-shrink: 0; }
 @media (hover: hover) { .tools select:hover { background: var(--control); color: var(--text); } }
