@@ -10,6 +10,7 @@ import type { Browser, Input } from './browser.ts';
 import { captchaView, saveCaptcha } from './captcha.ts';
 import { MAX_AUDIO, saveSpeech, saveVoice, speakMessage, speechSetup, speechView, SPOKEN, transcribe, voiceSetup, voiceView } from './voice.ts';
 import type { Config } from './config.ts';
+import { discordSetup } from './discord.ts';
 import { fileSize, MAX_PICTURE, MAX_UPLOAD, pictureType, readWorkspaceFile, saveUpload, streamWorkspaceFile, workspacePath } from './files.ts';
 import { errorText, log } from './log.ts';
 import { Passkeys } from './passkeys.ts';
@@ -27,6 +28,7 @@ import { braveKey, checkBraveKey } from './plugins/web.ts';
 import { PRESETS, type Models } from './providers/index.ts';
 import { Throttle, TwoFactor } from './security.ts';
 import { NAME, type Secrets } from './secrets.ts';
+import { slackSetup } from './slack.ts';
 import type { Store } from './store.ts';
 import type { Tasks } from './tasks.ts';
 import type { AgentEvent, Protocol } from './types.ts';
@@ -385,12 +387,17 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     }],
     ['PUT', /^\/api\/alerts\/(\w+)$/, async ({ params: [name], body }) => {
       const channel = oneOf(name!, CHANNELS, 'channel');
-      const saved = notifier.channels()[channel];
+      const saved = notifier.channels();
+      // Tokens are never sent back, so one left empty keeps the saved one.
+      const kept = (key: string, from?: object) => optionalText(body, key) ?? (from as Record<string, string> | undefined)?.[key] ?? '';
       let setup: Channels[Channel] | null = null;
-      if (body.off !== true && channel === 'telegram') {
-        const token = optionalText(body, 'token') ?? notifier.channels().telegram?.token ?? '';
-        setup = await telegramSetup(notifier.telegramApi, token, notifier.channels().telegram).catch((error) => { throw new HttpError(400, errorText(error)); });
-      } else if (body.off !== true) setup = alertConfig(channel, body, saved);
+      if (body.off !== true) {
+        const chat = channel === 'telegram' ? telegramSetup(notifier.telegramApi, kept('token', saved.telegram), saved.telegram)
+          : channel === 'slack' ? slackSetup(notifier.slackApi, kept('appToken', saved.slack), kept('botToken', saved.slack), saved.slack)
+          : channel === 'discord' ? discordSetup(notifier.discordApi, kept('token', saved.discord), saved.discord)
+          : undefined;
+        setup = chat ? await chat.catch((error) => { throw new HttpError(400, errorText(error)); }) : alertConfig(channel, body, saved[channel]);
+      }
       notifier.save(channel, setup);
       return notifier.view();
     }],

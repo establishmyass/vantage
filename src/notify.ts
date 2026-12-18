@@ -16,9 +16,16 @@ export type Channels = {
   sms?: { sid: string; token: string; from: string; to: string };
   /** A bot the user made with @BotFather. It works once they send it the pairing code from their own account. */
   telegram?: { token: string; bot: string; chatId?: number; pairing?: string };
+  /** A Slack app in Socket Mode. It works once the user sends it the pairing code in a direct message. */
+  slack?: { appToken: string; botToken: string; bot: string; team: string; user?: string; chatId?: string; pairing?: string };
+  /** A Discord bot, paired the same way as Slack. */
+  discord?: { token: string; bot: string; app: string; user?: string; chatId?: string; pairing?: string };
 };
 export type Channel = keyof Channels;
-export const CHANNELS: Channel[] = ['email', 'webhook', 'sms', 'telegram'];
+export const CHANNELS: Channel[] = ['email', 'webhook', 'sms', 'telegram', 'slack', 'discord'];
+/** Apps the user chats with the bot in. Each answers only the paired account, at `chatId`, and shows questions as cards. */
+export type ChatChannel = 'telegram' | 'slack' | 'discord';
+const CHATS: Channel[] = ['telegram', 'slack', 'discord'];
 
 /** Calls the Telegram Bot API. The token is part of the address, so it never goes into an error or a log. */
 export async function telegramCall<T>(api: string, token: string, method: string, body: object = {}, signal = AbortSignal.timeout(TIMEOUT_MS)): Promise<T> {
@@ -49,11 +56,17 @@ export class Notifier {
   #sent = new Map<string, number>();
 
   readonly telegramApi: string;
+  readonly slackApi: string;
+  readonly discordApi: string;
+  /** How each chat app that is running sends a message. */
+  readonly chats = new Map<Channel, (text: string) => Promise<unknown>>();
 
-  constructor(store: Store, origin: string, telegramApi = 'https://api.telegram.org') {
+  constructor(store: Store, origin: string, telegramApi = 'https://api.telegram.org', slackApi = 'https://slack.com/api', discordApi = 'https://discord.com/api/v10') {
     this.#store = store;
     this.#origin = origin;
     this.telegramApi = telegramApi;
+    this.slackApi = slackApi;
+    this.discordApi = discordApi;
   }
 
   /** Stored sealed, passwords and all, so one setting holds everything. */
@@ -63,12 +76,15 @@ export class Notifier {
 
   /** What the web app may see. Passwords, tokens and the webhook's path never leave the server. */
   view() {
-    const { email, webhook, sms, telegram } = this.channels();
+    const { email, webhook, sms, telegram, slack, discord } = this.channels();
+    const chat = (setup?: { bot: string; chatId?: unknown; pairing?: string }) => setup && { bot: setup.bot, paired: !!setup.chatId, pairing: setup.chatId ? undefined : setup.pairing };
     return {
       email: email && { host: email.host, port: email.port, user: email.user, from: email.from, to: email.to },
       webhook: webhook && { url: `${new URL(webhook.url).origin}/…` },
       sms: sms && { sid: sms.sid, from: sms.from, to: sms.to },
-      telegram: telegram && { bot: telegram.bot, paired: !!telegram.chatId, pairing: telegram.chatId ? undefined : telegram.pairing },
+      telegram: chat(telegram),
+      slack: slack && { ...chat(slack), team: slack.team },
+      discord: discord && { ...chat(discord), app: discord.app },
     };
   }
 
@@ -90,12 +106,12 @@ export class Notifier {
     const now = Date.now();
     if (now - (this.#sent.get(key) ?? 0) < QUIET_MS) return 'quiet';
     const configured = this.channels();
-    const channels = (Object.keys(configured) as Channel[]).filter((channel) => channel !== 'telegram' || configured.telegram?.chatId);
+    const channels = (Object.keys(configured) as Channel[]).filter((channel) => !CHATS.includes(channel) || (configured[channel] as { chatId?: unknown }).chatId);
     if (!channels.length) return 'off';
     this.#sent.set(key, now);
     for (const channel of channels) {
-      // Telegram gets the question itself, with buttons to answer it, so a second message would only repeat it.
-      if (channel === 'telegram' && alert.kind === 'waiting') continue;
+      // A chat app gets the question itself, with buttons to answer it, so a second message would only repeat it.
+      if (CHATS.includes(channel) && alert.kind === 'waiting') continue;
       this.#send(channel, alert).catch((error) => log('warn', 'alert.failed', { channel, error: errorText(error) }));
     }
     return 'sent';
@@ -122,10 +138,10 @@ export class Notifier {
         method: 'POST', signal, headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ kind: alert.kind, title: alert.title, message: alert.text, sessionId: alert.sessionId, url: link, text, content: text.slice(0, 2000) }),
       }));
-    } else if (channel === 'telegram') {
-      const { token, chatId } = config as NonNullable<Channels['telegram']>;
-      if (!chatId) throw new Error('Open the pairing link first, so the bot knows who you are.');
-      await telegramCall(this.telegramApi, token, 'sendMessage', { chat_id: chatId, text: `${subject}\n\n${body}`.slice(0, 4096), link_preview_options: { is_disabled: true } }, signal);
+    } else if (CHATS.includes(channel)) {
+      const send = this.chats.get(channel);
+      if (!send || !(config as { chatId?: unknown }).chatId) throw new Error('Pair your account first, as Settings shows, so the bot knows who you are.');
+      await send(`${subject}\n\n${body}`);
     } else {
       const sms = config as NonNullable<Channels['sms']>;
       // One SMS segment holds 160 characters, so keep it to a couple of them.
@@ -153,7 +169,7 @@ export const notifyTool = (notifier: Notifier): Plugin => ({
     setTools([{
       name: 'notify_user',
       safe: true,
-      description: 'Alert the user by email, webhook, text message or Telegram, through the channels they set up under Settings, Alerts. For news they should hear about while away from the chat: a scheduled check that found something, an opportunity with a deadline, a long job that finished. Not for ordinary replies, which they read in the chat.',
+      description: 'Alert the user by email, webhook, text message, Telegram, Slack or Discord, through the channels they set up under Settings, Alerts. For news they should hear about while away from the chat: a scheduled check that found something, an opportunity with a deadline, a long job that finished. Not for ordinary replies, which they read in the chat.',
       input: {
         type: 'object', additionalProperties: false, required: ['title', 'text'],
         properties: { title: { type: 'string', minLength: 1, maxLength: 120 }, text: { type: 'string', minLength: 1, maxLength: 1500 } },

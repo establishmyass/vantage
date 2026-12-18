@@ -1248,9 +1248,30 @@ const CHANNELS = {
   telegram: ['Telegram', 'Chat with the bot from Telegram, answer its questions with a tap, and get alerts there. In Telegram, ask @BotFather for a new bot, then paste the token it gives you.', [
     ['token', 'Bot token', '123456789:AAH…', 'password'],
   ]],
+  slack: ['Slack', 'Chat with the bot from Slack, answer its questions with a tap, and get alerts there. Make a Slack app as the README shows, then paste its two tokens.', [
+    ['appToken', 'App-level token', 'xapp-…', 'password'], ['botToken', 'Bot token', 'xoxb-…', 'password'],
+  ]],
+  discord: ['Discord', 'Chat with the bot from Discord, answer its questions with a tap, and get alerts there. Make a Discord bot as the README shows, then paste its token.', [
+    ['token', 'Bot token', '', 'password'],
+  ]],
 };
 /** Never sent back from the server: left empty, the saved one stays. */
-const SECRET_FIELDS = new Set(['password', 'url', 'token']);
+const SECRET_FIELDS = new Set(['password', 'url', 'token', 'appToken', 'botToken']);
+/** How to pair each chat app, and where to write to it once paired. */
+const PAIRING = {
+  telegram: (bot) => bot.paired
+    ? el('p', { className: 'soft' }, 'Paired. Write to ', el('a', { href: `https://t.me/${bot.bot}`, target: '_blank', rel: 'noopener', textContent: `@${bot.bot}` }), ' in Telegram.')
+    : el('p', {}, 'Now open ', el('a', { href: `https://t.me/${bot.bot}?start=${bot.pairing}`, target: '_blank', rel: 'noopener', textContent: `t.me/${bot.bot}` }),
+      ' where you use Telegram and press Start. Only the account that does this can use the bot.'),
+  slack: (bot) => bot.paired
+    ? el('p', { className: 'soft', textContent: `Paired. Write to @${bot.bot} in ${bot.team}.` })
+    : el('p', {}, `Now open a direct message with @${bot.bot} in ${bot.team} and send it this code: `, el('code', { textContent: bot.pairing }),
+      '. Only the account that does this can use the bot.'),
+  discord: (bot) => bot.paired
+    ? el('p', { className: 'soft', textContent: `Paired. Write to @${bot.bot} in Discord.` })
+    : el('p', {}, 'Now ', el('a', { href: `https://discord.com/oauth2/authorize?client_id=${bot.app}&scope=bot`, target: '_blank', rel: 'noopener', textContent: 'add the bot to a server of yours' }),
+      `, then send @${bot.bot} this code in a direct message: `, el('code', { textContent: bot.pairing }), '. Only the account that does this can use the bot.'),
+};
 const OPTIONAL_FIELDS = new Set(['user', 'password']);
 /** What to say under a channel once the pane has been drawn again after a change. */
 let alertNote;
@@ -1273,11 +1294,8 @@ async function alertsPane() {
     const test = el('button', { type: 'button', className: 'secondary', textContent: 'Send a test' });
     const off = el('button', { type: 'button', className: 'text-button danger', textContent: 'Turn off' });
     if (alertNote?.id === id) note.textContent = alertNote.text;
-    const bot = id === 'telegram' && saved.telegram;
-    const pairing = bot && (bot.paired
-      ? el('p', { className: 'soft' }, 'Paired. Write to ', el('a', { href: `https://t.me/${bot.bot}`, target: '_blank', rel: 'noopener', textContent: `@${bot.bot}` }), ' in Telegram.')
-      : el('p', {}, 'Now open ', el('a', { href: `https://t.me/${bot.bot}?start=${bot.pairing}`, target: '_blank', rel: 'noopener', textContent: `t.me/${bot.bot}` }),
-        ' where you use Telegram and press Start. Only the account that does this can use the bot.'));
+    const bot = PAIRING[id] && saved[id];
+    const pairing = bot && PAIRING[id](bot);
     const form = el('form', {}, el('p', { textContent: about }), pairing,
       ...(id === 'email' ? [0, 2, 4].map((start) => el('div', { className: 'pair' }, ...inputs.slice(start, start + 2))) : inputs),
       el('div', { className: 'actions' }, save, ...(on ? [test, off] : [])), note, error);

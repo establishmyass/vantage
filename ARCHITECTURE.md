@@ -11,6 +11,7 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
                                     │        └── plugins.ts ── control, memory, schedule, shell, delegate, mcp, your own
                                     ├── tasks.ts (work in the background)
                                     ├── notify.ts ── email, webhook, text message
+                                    ├── surface.ts ── Telegram, Slack, Discord
                                     └── store.ts (SQLite)        sandbox.ts: every tool and agent runs as another user
 ```
 
@@ -55,7 +56,10 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/browser.ts` | The one Chromium: starts it, streams its screen, passes the user's input, decides who holds it, and lets the browser add-on in. |
 | `src/websocket.ts` | The server end of a WebSocket, small enough to read, for local programs that speak one. |
 | `src/captcha.ts` | CAPTCHAs on the browser's page, answered by 2Captcha, CapSolver or Anti-Captcha. |
-| `src/telegram.ts` | Chat over Telegram: pairing, messages, files, voice notes, and cards with buttons. |
+| `src/surface.ts` | What every chat app shares: one chat and `/new`, typing, replies and files, cards with buttons, pairing, alerts. |
+| `src/telegram.ts` | Telegram's side of that, over its Bot API and long polling. |
+| `src/slack.ts` | Slack's side of that, over Socket Mode and the Web API. |
+| `src/discord.ts` | Discord's side of that, over the Gateway and REST. |
 | `src/voice.ts` | Speech to text and back through any service with OpenAI's audio API, and the sound of the last 200 replies read aloud. |
 | `src/files.ts` | Uploads into the workspace and downloads from it, as the agent's user. |
 | `src/secrets.ts` | Passwords and keys the bot uses by name, filled in as a tool runs and masked in what comes back. Also the current code of an authenticator key. |
@@ -174,7 +178,7 @@ The built-in plugins, beyond the loop's own tools:
 | `secrets` | `secret_request`, `secret_list` | No. A request shows a masked field, and the bot learns only that it was saved |
 | `computer` | `browser_handoff` | No. It gives the browser to the user and waits |
 | `captcha` | `browser_captcha` | Yes. It spends money at the solving service and acts on a site |
-| `telegram` | None. It carries the chat to Telegram and back | |
+| `telegram`, `slack`, `discord` | None. They carry a chat to the app and back | |
 
 **Routines.** A routine is a prompt and what starts it: a time, a changed page, new mail, or a call to `/hooks/<id>`. Vantage checks pages and the inbox itself, so a quiet check costs no model call. What a page, mail or caller sent enters the chat as context next to the prompt, never as the user's words, so the reviewer does not take it for the user's wish. A webhook's key is a bearer token, `?key=`, or a GitHub signature of the body, compared in constant time. The model never sees it.
 
@@ -206,7 +210,7 @@ Then inside:
 5. Caddy runs in its own container, with no access to Vantage's data or secrets. Of the server's loopback ports, its network reaches Vantage's only.
 6. Passwords and tokens for alerts are stored encrypted, like API keys, and never sent back to the browser. Only the webhook's host is shown.
 7. A file the bot links to is served as a download unless it is a picture, so a page the bot wrote never runs as this site. Reads and writes of the workspace run as the agent's user.
-8. The Telegram bot answers only the account that opened its one-time pairing link. Taps on buttons from anyone else are ignored, and no card asks for a secret there.
+8. A chat app answers only the account that sent its one-time pairing code, which Telegram takes as a link. Taps on buttons from anyone else are ignored, and no card asks for a secret there.
 
 The agent does have open internet access and can use whatever you put in its workspace. The system prompt tells it to treat web pages and files as information, which lowers the risk of prompt injection but does not remove it. Do not keep keys in the workspace.
 
@@ -230,7 +234,11 @@ The agent does have open internet access and can use whatever you put in its wor
 - **Some CAPTCHAs still go to the user.** hCaptcha, which none of the three services lists any more, reCAPTCHA Enterprise, Cloudflare's full-page check, and widgets inside another site's frame. reCAPTCHA v3 is solved without the page's action name and at a score of 0.7, which a strict site may turn down.
 - **Sign-in codes are time-based only.** Counter-based (HOTP) keys and Steam's codes do not work.
 - **Apps without Dynamic Client Registration cannot sign in yet**, Asana and Atlassian among them. A token in the Authorization header still works for apps that take one.
-- **Telegram shows no tables.** Its HTML has none, so they come through as plain text.
+- **Telegram and Discord show tables as aligned text.** Neither has tables, so they come as a block in a fixed-width font. Wide letters, such as Chinese, push their row out of line.
+- **Discord bots take direct messages only from people who share a server with them.** So the user adds the bot to a server of their own first.
+- **Long replies are cut into pieces** of 4,000 characters in Telegram, 12,000 in Slack and 2,000 in Discord. A code block or table cut in two loses its formatting.
+- **Slack shows no typing.** Its typing status works only in the threads of AI apps.
+- **A Slack connection that dies without closing** is noticed at the next hourly reconnect. Slack's own refreshes come every few hours, and Node's WebSocket client, like a browser's, cannot send pings.
 - **Reading aloud stops after about 4,000 characters**, at the end of a sentence, and leaves code out. The rest is only in the text.
 - **A reply plays by itself only after a tap.** Browsers, and phones most of all, allow sound only once the page was tapped. So the app starts its player, silent, when you tap the microphone or send. It has not been tried on a phone yet.
 - **Rollback restores the program, not the database.** Migrations only add, so the previous version can still read it. Keep it that way.

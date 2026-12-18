@@ -11,10 +11,10 @@ A personal AI agent that runs around the clock on your own server. You talk to i
 - **Workflows.** A chore the bot did once runs again without a model: the same steps every time, at no cost, by hand or from a routine.
 - **A browser you can watch.** One Chromium that keeps its logins. The bot signs in with your saved passwords and authenticator codes, and gets past CAPTCHAs through a solving service if you set one up. Take over for a passkey or a code sent to your phone, and hand it back.
 - **Your apps.** Linear, Notion, Sentry, Vercel, Supabase or any MCP server, with a Sign in button for apps that ask. Web search and reading, one mailbox, GitHub, Stripe, and stock trading through Alpaca (play money until you switch).
-- **From anywhere.** The web app installs on a phone. Telegram works like the app, with buttons for every question. Speak instead of typing, in either, and hear the answer.
+- **From anywhere.** The web app installs on a phone. Telegram, Slack and Discord work like the app, with buttons for every question. Speak instead of typing, in any of them, and hear the answer.
 - **Files and secrets.** Attach files and pictures, and download what the bot makes. It uses passwords and keys without seeing them.
 - **Skills.** Four ship with it, and the bot saves its own as it learns.
-- **It tells you.** By Telegram, email, webhook or text message, when it waits for your answer, hits an error or gets stuck, and when a routine finds something.
+- **It tells you.** By Telegram, Slack, Discord, email, webhook or text message, when it waits for your answer, hits an error or gets stuck, and when a routine finds something.
 - **Dark or light.** Blue-black or red on white, following your device unless you pick one.
 
 How it works: [ARCHITECTURE.md](ARCHITECTURE.md). What has been tested and what has not: [PROGRESS.md](PROGRESS.md).
@@ -59,6 +59,42 @@ Under Settings, Alerts. Each channel has a button to send a test.
 - **Webhook**: a POST with JSON to any address. Slack and Discord show it as a message.
 - **Text message** through [Twilio](https://www.twilio.com), with your Account SID, auth token and numbers.
 - **Telegram**: make a bot with [@BotFather](https://t.me/BotFather) and paste its token. Then open the link Vantage shows, which pairs your account. Only that account can use the bot, and anyone else gets no answer. From then on you can chat there too: messages, pictures, files and voice notes go to one chat, `/new` starts another, and `/stop` stops it. Questions and approvals arrive with buttons. A password is never asked for there.
+- **Slack** works the same way, in a direct message to an app of your own. Vantage connects out to Slack, so your server needs no address Slack can reach. Make the app:
+  1. At [api.slack.com/apps](https://api.slack.com/apps), press Create New App, then From a manifest. Pick your workspace and paste the manifest below.
+  2. Under Basic Information, App-Level Tokens, make a token with the `connections:write` scope. It starts with `xapp-`.
+  3. Under Install App, install it to the workspace and copy the Bot User OAuth Token. It starts with `xoxb-`.
+  4. Paste both tokens in Vantage, then send the app the code Vantage shows, in a direct message.
+
+  ```yaml
+  display_information:
+    name: Vantage
+  features:
+    app_home:
+      messages_tab_enabled: true
+      messages_tab_read_only_enabled: false
+    bot_user:
+      display_name: Vantage
+      always_online: true
+    slash_commands:
+      - command: /new
+        description: Start a new chat with Vantage
+      - command: /stop
+        description: Stop Vantage in this chat
+  oauth_config:
+    scopes:
+      bot: [chat:write, im:history, files:read, files:write, commands]
+  settings:
+    event_subscriptions:
+      bot_events: [message.im]
+    interactivity:
+      is_enabled: true
+    socket_mode_enabled: true
+  ```
+- **Discord** works the same way, in a direct message to a bot of your own:
+  1. At [discord.com/developers/applications](https://discord.com/developers/applications), press New Application.
+  2. Under Bot, turn on Message Content Intent. Leave the other two privileged intents off. Press Reset Token and copy the token.
+  3. Paste it in Vantage, then open the link Vantage shows to add the bot to a server of yours. One with only you in it will do: Discord lets you write to a bot only when you share a server.
+  4. Send the bot the code Vantage shows, in a direct message.
 
 An alert says what happened and links to the chat. Questions and approvals can include the command in question, so pick channels you trust with that.
 
@@ -130,8 +166,8 @@ Under Settings, Tools.
   - **GitHub**: [GitHub's MCP server](https://github.com/github/github-mcp-server), with a personal access token.
 - **Secrets**: passwords and keys the bot can use but never sees. When it needs one, it puts a masked field in the chat. It writes `{{secret:NAME}}` in a tool's input, the value goes in only as the tool runs, and it is masked again in what comes back. Add-on settings can name secrets the same way. For a site that wants a code from an authenticator app, save the text key it shows under "Can't scan the QR code?" (or the `otpauth://` address in the QR code) as a secret. The bot writes `{{totp:NAME}}`, which becomes the current code and is masked the same way. Codes sent by email it reads from the mailbox.
 - **CAPTCHAs**: pick [2Captcha](https://2captcha.com), [CapSolver](https://www.capsolver.com) or [Anti-Captcha](https://anti-captcha.com) and paste its API key. The bot then answers reCAPTCHA v2 and v3 and Cloudflare Turnstile on the browser's page by itself. Each answer costs a little at the service. hCaptcha, reCAPTCHA Enterprise and Cloudflare's full-page checks still go to you. Some sites forbid automated solving in their terms, and the services set limits of their own in theirs. Read both. Whether to use one is your decision.
-- **Voice**: any speech-to-text service with OpenAI's API, such as OpenAI, Groq or a Whisper server of your own. Then a microphone shows next to the message box, and Telegram voice notes work.
-- **Reading aloud**: any text-to-speech service with OpenAI's API, such as [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) on a server of your own, or OpenAI until it [retires its speech models](https://developers.openai.com/api/docs/deprecations) on 6 January 2027. Name a model and a voice. When it is the same address as speech to text, it uses the same key. Then each reply has a Listen button. The answer to something you said out loud plays by itself, and a tap stops it. A voice note in Telegram gets a voice note back, after the written reply. Code is left out, links are read by their text, and a long reply stops after about 4,000 characters.
+- **Voice**: any speech-to-text service with OpenAI's API, such as OpenAI, Groq or a Whisper server of your own. Then a microphone shows next to the message box, and voice notes work in Telegram and Discord, and audio clips in Slack.
+- **Reading aloud**: any text-to-speech service with OpenAI's API, such as [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) on a server of your own, or OpenAI until it [retires its speech models](https://developers.openai.com/api/docs/deprecations) on 6 January 2027. Name a model and a voice. When it is the same address as speech to text, it uses the same key. Then each reply has a Listen button. The answer to something you said out loud plays by itself, and a tap stops it. Something said in Telegram, Slack or Discord gets a spoken reply after the written one: a voice note in Telegram, an audio file in the other two. Code is left out, links are read by their text, and a long reply stops after about 4,000 characters.
 - **Skills** in the [Agent Skills](https://agentskills.io/specification) format: a folder with a `SKILL.md`. Four come with Vantage. The bot saves its own in `/data/skills` when it works out a better way, and loads one before a task it fits.
 
 ## Routines
