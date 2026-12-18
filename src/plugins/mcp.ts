@@ -4,6 +4,7 @@ import {
   type OAuthClientMetadata, type OAuthClientProvider, type OAuthDiscoveryState, type StoredOAuthClientInformation, type StoredOAuthTokens,
 } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { BROWSER_ENDPOINT, type Browser } from '../browser.ts';
 import { errorText, log } from '../log.ts';
 import type { Plugin, PluginContext } from '../plugins.ts';
 import { launch } from '../sandbox.ts';
@@ -116,10 +117,12 @@ export class McpPlugin implements Plugin {
   #servers = new Map<string, Server>();
   #closed = false;
   #redirectUrl: string;
+  #browser: Pick<Browser, 'endpoint'> | undefined;
 
-  /** `origin` is the address the user opens Vantage at, where a sign-in comes back to. */
-  constructor(origin = '') {
+  /** `origin` is the address the user opens Vantage at, where a sign-in comes back to. `browser` is the shared one. */
+  constructor(origin = '', browser?: Pick<Browser, 'endpoint'>) {
     this.#redirectUrl = origin && new URL('/connectors/callback', origin).href;
+    this.#browser = browser;
   }
 
   async setup(context: PluginContext): Promise<void> {
@@ -212,7 +215,7 @@ export class McpPlugin implements Plugin {
       this.#publish();
     };
     try {
-      await client.connect(this.#transport(server), { timeout: CONNECT_TIMEOUT_MS });
+      await client.connect(await this.#transport(server), { timeout: CONNECT_TIMEOUT_MS });
       const { tools } = await client.listTools(undefined, { timeout: CONNECT_TIMEOUT_MS });
       if (this.#closed || this.#servers.get(name) !== server) throw new Error('No longer configured.');
       server.tools = tools.map((tool) => ({
@@ -236,11 +239,17 @@ export class McpPlugin implements Plugin {
     }
   }
 
-  /** Settings may name the user's secrets as {{secret:NAME}}, so keys need not be pasted into them. */
-  #transport({ config, login }: Server) {
+  /** Settings may name the user's secrets as {{secret:NAME}}, so keys need not be pasted into them, and the shared browser as {{browser}}. */
+  async #transport({ config, login }: Server) {
     const { secrets } = this.#context;
     if ('url' in config) return new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers: secrets.fill(config.headers ?? {}) }, authProvider: login });
-    const { file, args, env, cwd } = launch(this.#context.dataDir, 'mcp', [config.command, ...secrets.fill(config.args ?? [])], secrets.fill(config.env));
+    const filled = secrets.fill(config.env ?? {});
+    for (const [key, value] of Object.entries(filled)) {
+      if (value !== BROWSER_ENDPOINT) continue;
+      if (!this.#browser) throw new Error('There is no shared browser here.');
+      filled[key] = await this.#browser.endpoint();
+    }
+    const { file, args, env, cwd } = launch(this.#context.dataDir, 'mcp', [config.command, ...secrets.fill(config.args ?? [])], filled);
     return new StdioClientTransport({ command: file, args, env, cwd, stderr: 'ignore' });
   }
 

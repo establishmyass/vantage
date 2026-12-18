@@ -155,7 +155,8 @@ test('an add-on becomes an ordinary MCP entry, and its keys never reach the page
   assert.deepEqual(Object.keys(servers), ['mine', 'stripe', 'browser', 'trading']);
   assert.deepEqual(servers.stripe, { url: 'https://mcp.stripe.com', headers: { Authorization: 'Bearer rk_test_secret' } });
   assert.equal((servers.trading as { env: Record<string, string> }).env.ALPACA_PAPER_TRADE, 'true');
-  assert.ok((servers.browser as { args: string[] }).args.includes('--cdp-endpoint'), 'it joins the browser the user can watch');
+  const browser = servers.browser as { args: string[]; env: Record<string, string> };
+  assert.deepEqual([browser.env, browser.args.includes('--cdp-endpoint')], [{ PLAYWRIGHT_MCP_CDP_ENDPOINT: '{{browser}}' }, false], 'it joins the browser the user can watch, at an address no other user can read');
 
   const view = JSON.stringify(addonsView(config));
   assert.doesNotMatch(view, /rk_test_secret|alpaca-secret|PK1/);
@@ -166,6 +167,8 @@ test('an add-on becomes an ordinary MCP entry, and its keys never reach the page
   old.mcpServers.browser.args = [old.mcpServers.browser.args[0], '--headless', '--isolated'];
   const upgraded = JSON.parse(upgradeAddons(JSON.stringify(old)));
   assert.deepEqual(upgraded, { mcpServers: { ...old.mcpServers, browser: servers.browser } }, 'a browser that forgot everything moves to the shared one, and nothing else changes');
+  old.mcpServers.browser = { command: 'node', args: [browser.args[0], '--cdp-endpoint', 'http://127.0.0.1:9222', '--image-responses', 'omit', '--output-dir', 'downloads'] };
+  assert.deepEqual(JSON.parse(upgradeAddons(JSON.stringify(old))).mcpServers.browser, servers.browser, 'one that joined at the open port moves to the private address');
   const custom = JSON.stringify({ mcpServers: { browser: { command: 'npx', args: ['@playwright/mcp', '--isolated'] } } });
   assert.equal(upgradeAddons(custom), custom, 'a browser the user set up by hand is theirs');
   assert.equal(upgradeAddons('{oops'), '{oops');

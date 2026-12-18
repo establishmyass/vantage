@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { CDP_ADDRESS } from './browser.ts';
+import { BROWSER_ENDPOINT } from './browser.ts';
 import { parseMcpConfig } from './plugins/mcp.ts';
 
 // Tools worth having that already exist as MCP servers, set up with a form instead of JSON.
@@ -15,7 +15,8 @@ export const ADDONS: Record<string, Addon> = {
     label: 'Browser',
     about: 'A real Chromium that opens pages, clicks, types and fills in forms, for sites that need JavaScript or a login. It keeps its logins, you can watch it live, and you can take control for a password or a code. It comes with Vantage and needs no key.',
     fields: [],
-    config: () => ({ command: 'node', args: [PLAYWRIGHT, '--cdp-endpoint', CDP_ADDRESS, '--image-responses', 'omit', '--output-dir', 'downloads'] }),
+    // The address is a key to the browser, so it goes in the environment, which other users cannot read.
+    config: () => ({ command: 'node', args: [PLAYWRIGHT, '--image-responses', 'omit', '--output-dir', 'downloads'], env: { PLAYWRIGHT_MCP_CDP_ENDPOINT: BROWSER_ENDPOINT } }),
   },
   trading: {
     label: 'Stock trading (Alpaca)',
@@ -105,7 +106,10 @@ export function addonsView(json: string) {
   }));
 }
 
-/** The browser add-on once started its own browser that forgot everything. It now joins the one the user can watch. */
+/**
+ * The browser add-on once started its own browser that forgot everything, and later joined the shared one at a port
+ * any program could reach. It now joins the shared one at its private address.
+ */
 export function upgradeAddons(json: string): string {
   let parsed: any;
   try {
@@ -114,7 +118,7 @@ export function upgradeAddons(json: string): string {
     return json;
   }
   const browser = parsed?.mcpServers?.browser;
-  if (browser?.args?.[0] !== PLAYWRIGHT || !browser.args.includes('--isolated')) return json;
+  if (browser?.args?.[0] !== PLAYWRIGHT || !browser.args.some((arg: unknown) => arg === '--isolated' || arg === 'http://127.0.0.1:9222')) return json;
   parsed.mcpServers.browser = ADDONS.browser!.config({});
   return JSON.stringify(parsed, null, 2);
 }
