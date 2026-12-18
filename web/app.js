@@ -760,7 +760,7 @@ async function modelsPane() {
 
   return [
     el('section', {}, el('h3', { textContent: 'Subscriptions' }),
-      el('p', { textContent: 'Each plan runs through its maker’s own program, installed on your server and signed in by you. Vantage never reads the password or the token.' }),
+      el('p', { textContent: 'Each plan runs through its maker’s own program, installed on your server and signed in by you. Vantage never sees your password. For Claude’s plan usage it reads the saved login, without changing it.' }),
       el('ul', { className: 'list', id: 'agents' }, ...state.agents.map(agentRow))),
     ...(state.connections.length ? [el('section', {}, el('h3', { textContent: 'Connected' }), list, listError)] : []),
     el('section', { className: 'group' }, el('h3', { textContent: 'ChatGPT plan without Codex' }),
