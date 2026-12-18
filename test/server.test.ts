@@ -125,6 +125,15 @@ test('the whole program: sign-in, chat over the event stream, kill, restart, res
   assert.ok(!JSON.stringify(state).includes(API_KEY));
 
   const session = (await app.call('POST', '/api/sessions', { connectionId: connection.id, model: 'test-model' })).body;
+  const shared = new Store(join(dataDir, 'private/vantage.db'), new Vault(MASTER_KEY));
+  shared.db.exec(`INSERT INTO workflows (name, description, params, steps, created_at) VALUES ('tidy', 'Lists routines', '[{"name":"who","description":"For whom"}]', '[{"tool":"routine_list","input":{}}]', 0)`);
+  shared.db.close();
+  assert.deepEqual((await app.call('GET', '/api/workflows')).body.map((workflow: { name: string }) => workflow.name), ['tidy']);
+  assert.equal((await app.call('POST', '/api/workflows/9/run', { sessionId: session.id })).status, 404);
+  assert.match((await app.call('POST', '/api/workflows/1/run', { sessionId: session.id })).body.error, /Missing: who/);
+  assert.deepEqual((await app.call('POST', '/api/workflows/1/run', { sessionId: session.id, arguments: { who: 'me' } })).body, { ok: true, text: 'Step 1 of 1, routine_list:\nThere are no routines.' });
+  await app.call('DELETE', '/api/workflows/1');
+  assert.deepEqual((await app.call('GET', '/api/workflows')).body, []);
   const heard = app.events(session.id, (text) => text.includes('"running":false}') && text.includes('"role":"assistant"'));
   assert.equal((await app.call('POST', `/api/sessions/${session.id}/messages`, { text: 'Hi' })).status, 200);
   assert.match(await heard, /"type":"delta","delta":\{"type":"text","text":"Hello from the model\."/);

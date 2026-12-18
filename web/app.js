@@ -1264,8 +1264,8 @@ const minutes = (ms) => (ms === 604_800_000 ? 'week' : ms === 86_400_000 ? 'day'
   : !(ms % 86_400_000) ? `${ms / 86_400_000} days` : !(ms % 3_600_000) ? `${ms / 3_600_000} hours` : `${ms / 60_000} min`);
 
 async function routinesPane() {
-  const list = await api('GET', '/routines');
-  if (!list.length) return [el('p', { textContent: 'No routines yet. Ask for something like “every morning at 8, brief me on the news”, “tell me when this page changes”, or “when Dana emails, draft a reply”.' })];
+  const [list, saved] = await Promise.all([api('GET', '/routines'), api('GET', '/workflows')]);
+  if (!list.length) return [el('p', { textContent: 'No routines yet. Ask for something like “every morning at 8, brief me on the news”, “tell me when this page changes”, or “when Dana emails, draft a reply”.' }), workflowsGroup(saved)];
   const error = el('p', { className: 'error', role: 'alert' });
   const action = (label, work, danger) => {
     const button = el('button', { className: `text-button${danger ? ' danger' : ''}`, type: 'button', textContent: label });
@@ -1279,7 +1279,7 @@ async function routinesPane() {
       routine.paused ? 'Paused.' : TRIGGERS[routine.kind](routine),
       last ? `Last ran ${when(last.at)}, ${last.why.toLowerCase()}.` : 'Has not run yet.',
     ].join(' ');
-    const details = el('div', {}, routine.prompt, el('p', { textContent: status }));
+    const details = el('div', {}, routine.config.workflow ? `Runs the workflow “${routine.config.workflow}”.` : routine.prompt, el('p', { textContent: status }));
     if (chat) details.append(el('p', {}, 'In ', el('a', { href: `#/c/${chat.id}`, textContent: chat.title, onclick: () => $('settings').close() }), '.'));
     if (routine.error) details.append(el('p', { className: 'error', textContent: `The last look failed: ${routine.error}` }));
     if (routine.kind === 'webhook') {
@@ -1302,7 +1302,44 @@ async function routinesPane() {
       action('Delete', () => redraw(() => api('DELETE', `/routines/${routine.id}`)), true));
     return el('li', {}, details, buttons);
   });
-  return [error, el('ul', { className: 'list' }, ...rows)];
+  return [error, el('ul', { className: 'list' }, ...rows), workflowsGroup(saved)];
+}
+
+/** A step's input the way a permission card shows it: the command alone if that is all there is. */
+const said = (input) => {
+  const values = Object.values(input);
+  return values.length === 1 && typeof values[0] === 'string' ? values[0] : JSON.stringify(input);
+};
+
+/** Chores saved from a chat: their steps, a field for each value that changes, and what the last run returned. */
+function workflowsGroup(saved) {
+  const error = el('p', { className: 'error', role: 'alert' });
+  const rows = saved.map((workflow) => {
+    const inputs = workflow.params.map((param) => [param.name, el('input', { required: true })]);
+    const output = el('pre', { className: 'output', role: 'log', hidden: true });
+    const run = el('button', { className: 'text-button', type: 'submit', textContent: 'Run' });
+    const remove = el('button', { className: 'text-button danger', type: 'button', textContent: 'Delete' });
+    const form = el('form', {}, ...inputs.map(([, input], index) => field(workflow.params[index].description, input)), el('div', { className: 'actions' }, run, remove));
+    form.onsubmit = working(run, error, async () => {
+      const sessionId = current ?? sessions[0]?.id;
+      if (!sessionId) throw new Error('Start a chat first. A run asks there when a step needs your OK.');
+      output.hidden = false;
+      output.textContent = 'Running…';
+      const result = await api('POST', `/workflows/${workflow.id}/run`, { sessionId, arguments: Object.fromEntries(inputs.map(([name, input]) => [name, input.value])) })
+        .catch((failure) => { output.hidden = true; throw failure; });
+      output.textContent = result.text;
+      if (!result.ok) error.textContent = `“${workflow.name}” stopped at a step that failed.`;
+    });
+    remove.onclick = working(remove, error, async () => {
+      await api('DELETE', `/workflows/${workflow.id}`);
+      openSettings('routines');
+    });
+    const steps = workflow.steps.map((step, index) => el('p', {}, `${index + 1}. ${step.tool} `, el('code', { textContent: said(step.input) })));
+    return el('li', { className: 'stacked' }, el('div', {}, workflow.name, el('p', { textContent: workflow.description }), ...steps), form, output);
+  });
+  return el('section', { className: 'group' }, el('h3', { textContent: 'Workflows' }),
+    el('p', { textContent: 'Chores the bot did once and saved. They run again step by step without a model, so they cost nothing. Ask the bot to save one after a chore, or to run one on a schedule. Run uses the open chat’s permissions, and asks there if a step needs your OK.' }),
+    ...(saved.length ? [error, el('ul', { className: 'list' }, ...rows)] : [el('p', { textContent: 'None yet.' })]));
 }
 
 /** What to say in a Tools section once the pane has been drawn again after a change. */

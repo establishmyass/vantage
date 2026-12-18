@@ -18,6 +18,7 @@ import { shell } from './plugins/shell.ts';
 import { email } from './plugins/email.ts';
 import { skills } from './plugins/skills.ts';
 import { web } from './plugins/web.ts';
+import { workflows } from './plugins/workflows.ts';
 import { Models } from './providers/index.ts';
 import { prepareFolders } from './sandbox.ts';
 import { createHttpServer } from './server.ts';
@@ -49,7 +50,7 @@ const mcp = new McpPlugin(config.origin);
 
 const notifier = new Notifier(store, config.origin);
 const services = { dataDir: config.dataDir, store, models, agent, permissions, tasks, secrets };
-for (const plugin of [control, memory, routines, shell, web, email, skills, secretTools, browserTools(browser), notifyTool(notifier), telegram(notifier, config.origin), delegate(plugins), mcp]) await plugins.load(plugin, services, true);
+for (const plugin of [control, memory, routines, shell, web, email, skills, secretTools, browserTools(browser), notifyTool(notifier), telegram(notifier, config.origin), delegate(plugins), workflows(plugins, notifier), mcp]) await plugins.load(plugin, services, true);
 // Plugins baked into an image built on top of this one, then the user's own.
 await plugins.loadInstalled(join(import.meta.dirname, '../extensions'), services);
 await plugins.loadInstalled(join(config.dataDir, 'plugins'), services);
