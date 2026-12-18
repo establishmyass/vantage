@@ -2,7 +2,7 @@
 {$VANTAGE_DOMAIN} {
 	header Strict-Transport-Security "max-age=31536000"
 	# Compressing the live stream would hold its messages back.
-	@files not path /api/events
+	@files not path /api/events /api/browser/stream
 	encode @files
 	reverse_proxy 127.0.0.1:8787
 }

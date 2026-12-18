@@ -1,4 +1,5 @@
 import { join } from 'node:path';
+import { CDP_ADDRESS } from './browser.ts';
 import { parseMcpConfig } from './plugins/mcp.ts';
 
 // Tools worth having that already exist as MCP servers, set up with a form instead of JSON.
@@ -12,12 +13,9 @@ const PLAYWRIGHT = join(import.meta.dirname, '../node_modules/@playwright/mcp/cl
 export const ADDONS: Record<string, Addon> = {
   browser: {
     label: 'Browser',
-    about: 'A real Chromium that opens pages, clicks, types and fills in forms, for sites that need JavaScript or a login. It comes with Vantage and needs no key.',
+    about: 'A real Chromium that opens pages, clicks, types and fills in forms, for sites that need JavaScript or a login. It keeps its logins, you can watch it live, and you can take control for a password or a code. It comes with Vantage and needs no key.',
     fields: [],
-    config: () => ({
-      command: 'node',
-      args: [PLAYWRIGHT, '--headless', '--browser', 'chromium', '--executable-path', '/usr/bin/chromium', '--no-sandbox', '--isolated', '--image-responses', 'omit', '--output-dir', '/data/home/mcp/browser'],
-    }),
+    config: () => ({ command: 'node', args: [PLAYWRIGHT, '--cdp-endpoint', CDP_ADDRESS, '--image-responses', 'omit', '--output-dir', 'downloads'] }),
   },
   trading: {
     label: 'Stock trading (Alpaca)',
@@ -65,4 +63,18 @@ export function addonsView(json: string) {
     id, label: addon.label, about: addon.about, added: id in servers,
     fields: addon.fields.map(({ key, label, secret }) => ({ key, label, secret: !!secret })),
   }));
+}
+
+/** The browser add-on once started its own browser that forgot everything. It now joins the one the user can watch. */
+export function upgradeAddons(json: string): string {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return json;
+  }
+  const browser = parsed?.mcpServers?.browser;
+  if (browser?.args?.[0] !== PLAYWRIGHT || !browser.args.includes('--isolated')) return json;
+  parsed.mcpServers.browser = ADDONS.browser!.config({});
+  return JSON.stringify(parsed, null, 2);
 }

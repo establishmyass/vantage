@@ -20,6 +20,8 @@ import { web } from './plugins/web.ts';
 import { Models } from './providers/index.ts';
 import { prepareFolders } from './sandbox.ts';
 import { createHttpServer } from './server.ts';
+import { upgradeAddons } from './addons.ts';
+import { Browser, browserTools } from './browser.ts';
 import { Secrets, secretTools } from './secrets.ts';
 import { Store } from './store.ts';
 import { Tasks } from './tasks.ts';
@@ -37,13 +39,16 @@ const models = new Models(store, { agents });
 const permissions = new Permissions(store);
 const tasks = new Tasks(store);
 const secrets = new Secrets(store);
+const browser = new Browser(config.dataDir);
+const mcpConfig = store.secret('mcp');
+if (mcpConfig) store.setSecret('mcp', upgradeAddons(mcpConfig));
 const plugins = new PluginHost(permissions, secrets);
 const agent = new Agent({ store, models, plugins, permissions, tasks, agents, bridge: new Bridge() });
 const mcp = new McpPlugin();
 
 const notifier = new Notifier(store, config.origin);
 const services = { dataDir: config.dataDir, store, models, agent, permissions, tasks, secrets };
-for (const plugin of [control, memory, routines, shell, web, email, skills, secretTools, notifyTool(notifier), delegate(plugins), mcp]) await plugins.load(plugin, services, true);
+for (const plugin of [control, memory, routines, shell, web, email, skills, secretTools, browserTools(browser), notifyTool(notifier), delegate(plugins), mcp]) await plugins.load(plugin, services, true);
 // Plugins baked into an image built on top of this one, then the user's own.
 await plugins.loadInstalled(join(import.meta.dirname, '../extensions'), services);
 await plugins.loadInstalled(join(config.dataDir, 'plugins'), services);
@@ -60,7 +65,7 @@ agent.events.on('session', (sessionId, event) => {
   if (event.type === 'status' && event.until && event.until - Date.now() >= 60_000) notifier.alert({ kind: 'blocked', title: 'Waiting for the model to come back.', text: event.text, sessionId });
 });
 
-const server = createHttpServer({ config, store, models, agent, agents, permissions, tasks, plugins, mcp, notifier, secrets });
+const server = createHttpServer({ config, store, models, agent, agents, permissions, tasks, plugins, mcp, notifier, secrets, browser });
 server.listen(config.port, config.host, () => {
   log('info', 'ready', { host: config.host, port: config.port });
   agent.resume();

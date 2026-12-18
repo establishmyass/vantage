@@ -397,7 +397,8 @@ function approvalCard(item) {
     el('h3', { textContent: item.title }),
     item.detail && el('pre', { tabIndex: 0, textContent: item.detail }),
     item.reason && el('p', { className: 'soft', textContent: item.reason }),
-    buttons.length > 0 && el('div', { className: 'actions' }, ...buttons),
+    buttons.length > 0 && el('div', { className: 'actions' },
+      item.title === 'Take over the browser' && el('button', { type: 'button', className: 'primary', textContent: 'Open the browser', onclick: openBrowser }), ...buttons),
     !asksPermission && own,
     error);
   return node;
@@ -710,6 +711,111 @@ $('composer').onsubmit = async (event) => {
   }
 };
 $('stop').onclick = () => act(() => api('POST', `/sessions/${current}/stop`));
+
+// Browser: the page the bot works in, live. Taking control lets the user click and type in it, then hand it back.
+
+let browserStream;
+let browserView = { holder: 'bot', tabs: [], active: null };
+const held = () => browserView.holder === 'user';
+
+function openBrowser() {
+  if (!$('browser').open) $('browser').showModal();
+  if (browserStream) return;
+  $('browser-note').textContent = 'Opening the browser…';
+  browserStream = new EventSource('/api/browser/stream');
+  browserStream.addEventListener('frame', (event) => {
+    const first = !$('browser-frame').getAttribute('src');
+    $('browser-frame').src = `data:image/jpeg;base64,${JSON.parse(event.data)}`;
+    $('browser-note').textContent = '';
+    // On a phone the page is wider than the screen. Most sites center their content.
+    if (first) $('browser-frame').decode().then(() => { $('browser-screen').scrollLeft = ($('browser-screen').scrollWidth - $('browser-screen').clientWidth) / 2; }, () => {});
+  });
+  browserStream.addEventListener('view', (event) => renderBrowser(JSON.parse(event.data)));
+  browserStream.addEventListener('failed', (event) => { $('browser-note').textContent = `The browser did not start. ${JSON.parse(event.data)}`; });
+}
+
+function renderBrowser(view) {
+  browserView = view;
+  const active = view.tabs.find((tab) => tab.id === view.active);
+  $('browser-url').readOnly = !held();
+  if (document.activeElement !== $('browser-url')) $('browser-url').value = !active || active.url === 'about:blank' ? '' : active.url;
+  $('browser-url').placeholder = held() ? 'Type an address' : '';
+  $('browser-control').textContent = held() ? 'Hand back' : 'Take control';
+  $('browser-control').className = held() ? 'primary' : 'secondary';
+  $('browser-back').disabled = $('browser-reload').disabled = !held();
+  $('browser-type').hidden = !held();
+  $('browser-screen').classList.toggle('held', held());
+  $('browser-frame').alt = active ? `The page ${active.title || active.url}` : '';
+  $('browser-tabs').replaceChildren(...(view.tabs.length > 1 ? view.tabs.map((tab) => el('button', {
+    role: 'tab', 'aria-selected': String(tab.id === view.active), textContent: tab.title || tab.url, title: tab.url,
+    onclick: () => browse('/browser/tab', { id: tab.id }),
+  })) : []));
+}
+
+const browse = (path, body) => api('POST', path, body).then(() => { $('browser-note').textContent = ''; }, (error) => { $('browser-note').textContent = error.message; });
+$('open-browser').onclick = () => {
+  $('app').classList.remove('menu-open');
+  openBrowser();
+};
+$('close-browser').onclick = () => $('browser').close();
+$('browser').onclose = () => {
+  browserStream?.close();
+  browserStream = undefined;
+  $('browser-frame').removeAttribute('src');
+};
+$('browser-control').onclick = () => browse(held() ? '/browser/return' : '/browser/take').then(() => $('browser-screen').focus());
+$('browser-back').onclick = () => browse('/browser/back');
+$('browser-reload').onclick = () => browse('/browser/reload');
+$('browser-go').onsubmit = (event) => {
+  event.preventDefault();
+  if (held() && $('browser-url').value.trim()) browse('/browser/navigate', { url: $('browser-url').value.trim() });
+  $('browser-screen').focus();
+};
+
+/** Where on the page, as a share of its width and height, so the server can map it whatever size the picture is shown. */
+const point = (event) => {
+  const frame = $('browser-frame');
+  const box = frame.getBoundingClientRect();
+  // The picture is fitted inside the box, with bars on two sides.
+  const scale = Math.min(box.width / frame.naturalWidth, box.height / frame.naturalHeight);
+  const width = frame.naturalWidth * scale;
+  const height = frame.naturalHeight * scale;
+  return { x: (event.clientX - box.left - (box.width - width) / 2) / width, y: (event.clientY - box.top - (box.height - height) / 2) / height };
+};
+$('browser-frame').onclick = (event) => { if (held()) browse('/browser/input', { type: 'click', ...point(event), count: event.detail || 1 }); };
+$('browser-frame').oncontextmenu = (event) => {
+  if (!held()) return;
+  event.preventDefault();
+  browse('/browser/input', { type: 'click', ...point(event), button: 'right' });
+};
+let wheel = null;
+$('browser-frame').addEventListener('wheel', (event) => {
+  if (!held()) return;
+  event.preventDefault();
+  // Wheels fire many times a second. Sum them and send a few.
+  if (!wheel) setTimeout(() => {
+    browse('/browser/input', { type: 'scroll', ...wheel });
+    wheel = null;
+  }, 80);
+  wheel = { ...point(event), dx: (wheel?.dx ?? 0) + event.deltaX, dy: (wheel?.dy ?? 0) + event.deltaY };
+}, { passive: false });
+$('browser-screen').onkeydown = (event) => {
+  if (!held() || event.isComposing || ['Shift', 'Control', 'Alt', 'Meta'].includes(event.key)) return;
+  event.preventDefault();
+  const modifiers = (event.altKey ? 1 : 0) | (event.ctrlKey ? 2 : 0) | (event.metaKey ? 4 : 0) | (event.shiftKey ? 8 : 0);
+  browse('/browser/input', { type: 'key', key: event.key, code: event.code, modifiers });
+};
+$('browser-screen').onpaste = (event) => {
+  if (!held()) return;
+  event.preventDefault();
+  browse('/browser/input', { type: 'text', text: event.clipboardData.getData('text') });
+};
+$('browser-type').onsubmit = (event) => {
+  event.preventDefault();
+  if ($('browser-text').value) browse('/browser/input', { type: 'text', text: $('browser-text').value });
+  $('browser-text').value = '';
+};
+$('browser-enter').onclick = () => browse('/browser/input', { type: 'key', key: 'Enter', code: 'Enter' });
 
 // Settings
 

@@ -4,7 +4,7 @@ import { createServer, type RequestListener } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ADDONS, addAddon, addonsView, removeAddon } from '../src/addons.ts';
+import { ADDONS, addAddon, addonsView, removeAddon, upgradeAddons } from '../src/addons.ts';
 import { Notifier, notifyTool } from '../src/notify.ts';
 import { checkAccount, email } from '../src/plugins/email.ts';
 import { parseMcpConfig } from '../src/plugins/mcp.ts';
@@ -153,12 +153,20 @@ test('an add-on becomes an ordinary MCP entry, and its keys never reach the page
   assert.deepEqual(Object.keys(servers), ['mine', 'stripe', 'browser', 'trading']);
   assert.deepEqual(servers.stripe, { url: 'https://mcp.stripe.com', headers: { Authorization: 'Bearer rk_test_secret' } });
   assert.equal((servers.trading as { env: Record<string, string> }).env.ALPACA_PAPER_TRADE, 'true');
-  assert.ok((servers.browser as { args: string[] }).args.includes('--isolated'));
+  assert.ok((servers.browser as { args: string[] }).args.includes('--cdp-endpoint'), 'it joins the browser the user can watch');
 
   const view = JSON.stringify(addonsView(config));
   assert.doesNotMatch(view, /rk_test_secret|alpaca-secret|PK1/);
   assert.deepEqual(addonsView(config).map((addon) => [addon.id, addon.added]), Object.keys(ADDONS).map((id) => [id, id !== 'github']));
   assert.deepEqual(Object.keys(parseMcpConfig(removeAddon(config, 'stripe'))), ['mine', 'browser', 'trading']);
+
+  const old = JSON.parse(config);
+  old.mcpServers.browser.args = [old.mcpServers.browser.args[0], '--headless', '--isolated'];
+  const upgraded = JSON.parse(upgradeAddons(JSON.stringify(old)));
+  assert.deepEqual(upgraded, { mcpServers: { ...old.mcpServers, browser: servers.browser } }, 'a browser that forgot everything moves to the shared one, and nothing else changes');
+  const custom = JSON.stringify({ mcpServers: { browser: { command: 'npx', args: ['@playwright/mcp', '--isolated'] } } });
+  assert.equal(upgradeAddons(custom), custom, 'a browser the user set up by hand is theirs');
+  assert.equal(upgradeAddons('{oops'), '{oops');
 });
 
 test('the bot can alert the user, through the channels they set up', async () => {

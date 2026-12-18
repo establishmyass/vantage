@@ -6,6 +6,7 @@ import { dirname, extname, join } from 'node:path';
 import { addAddon, addonsView, removeAddon } from './addons.ts';
 import type { Agent } from './agent.ts';
 import type { Agents } from './agents.ts';
+import type { Browser, Input } from './browser.ts';
 import type { Config } from './config.ts';
 import { fileSize, MAX_PICTURE, MAX_UPLOAD, pictureType, readWorkspaceFile, saveUpload, streamWorkspaceFile, workspacePath } from './files.ts';
 import { errorText, log } from './log.ts';
@@ -164,12 +165,12 @@ function alertConfig(channel: Channel, body: Record<string, unknown>, saved: Cha
 }
 
 export type Services = {
-  config: Config; store: Store; models: Models; agent: Agent; agents: Agents; secrets: Secrets;
+  config: Config; store: Store; models: Models; agent: Agent; agents: Agents; secrets: Secrets; browser: Browser;
   permissions: Permissions; tasks: Tasks; plugins: PluginHost; mcp: McpPlugin; notifier: Notifier;
 };
 type Route = (context: { params: string[]; body: Record<string, unknown>; request: IncomingMessage }) => unknown;
 
-export function createHttpServer({ config, store, models, agent, agents, permissions, tasks, plugins, mcp, notifier, secrets }: Services): Server {
+export function createHttpServer({ config, store, models, agent, agents, permissions, tasks, plugins, mcp, notifier, secrets, browser }: Services): Server {
   const accessHash = sha256(config.accessToken);
   // A new access token signs every browser out. The token is 256 random bits, so its hash gives nothing away.
   if (store.setting('access_token_hash') !== accessHash.toString('hex')) {
@@ -409,6 +410,25 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     }],
     ['GET', /^\/api\/memories$/, () => listMemories(store)],
     ['DELETE', /^\/api\/memories\/(\d+)$/, ({ params: [id] }) => void forgetMemory(store, Number(id))],
+    ['GET', /^\/api\/browser$/, () => browser.view()],
+    ['POST', /^\/api\/browser\/take$/, () => browser.take()],
+    ['POST', /^\/api\/browser\/return$/, () => browser.giveBack()],
+    ['POST', /^\/api\/browser\/tab$/, ({ body }) => browser.select(text(body, 'id'))],
+    ['POST', /^\/api\/browser\/navigate$/, ({ body }) => browser.navigate(text(body, 'url'))],
+    ['POST', /^\/api\/browser\/(back|reload)$/, ({ params: [step] }) => browser.history(step === 'back' ? -1 : 0)],
+    ['POST', /^\/api\/browser\/input$/, async ({ body }) => {
+      const number = (key: string) => (typeof body[key] === 'number' && Number.isFinite(body[key]) ? body[key] : 0);
+      const input: Input | undefined = body.type === 'click' ? { type: 'click', x: number('x'), y: number('y'), button: body.button === 'right' ? 'right' : 'left', count: Math.min(Math.max(number('count'), 1), 3) }
+        : body.type === 'scroll' ? { type: 'scroll', x: number('x'), y: number('y'), dx: number('dx'), dy: number('dy') }
+        : body.type === 'key' ? { type: 'key', key: text(body, 'key'), code: typeof body.code === 'string' ? body.code : '', modifiers: number('modifiers') & 15 }
+        : body.type === 'text' && typeof body.text === 'string' ? { type: 'text', text: body.text.slice(0, 5000) } : undefined;
+      if (!input) throw new HttpError(400, 'Unknown input.');
+      try {
+        await browser.input(input);
+      } catch (error) {
+        throw new HttpError(409, errorText(error));
+      }
+    }],
     ['GET', /^\/api\/secrets$/, () => secrets.names()],
     ['PUT', /^\/api\/secrets\/(\w+)$/, ({ params: [name], body }) => {
       if (!NAME.test(name!)) throw new HttpError(400, 'A name is capital letters, digits and _, starting with a letter, such as GITHUB_TOKEN.');
@@ -553,6 +573,24 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
         'content-disposition': `${picture ? 'inline' : 'attachment'}; filename*=UTF-8''${name}`, 'content-security-policy': "default-src 'none'; sandbox",
       });
       return void streamWorkspaceFile(config.dataDir, path).pipe(response);
+    }
+    if (request.method === 'GET' && url.pathname === '/api/browser/stream') {
+      response.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
+      const send = (event: string, data: unknown) => response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      const done = new AbortController();
+      const onChanged = () => send('view', browser.view());
+      browser.events.on('changed', onChanged);
+      streams.add(response);
+      response.on('close', () => {
+        done.abort();
+        streams.delete(response);
+        browser.events.off('changed', onChanged);
+      });
+      onChanged();
+      // Frames can come faster than a phone takes them. A frame still on its way is dropped, not queued.
+      browser.watch(({ data }) => { if (response.writableLength < 1_000_000) send('frame', data); }, done.signal)
+        .then(onChanged, (error) => send('failed', errorText(error)));
+      return;
     }
     if (request.method === 'GET' && url.pathname === '/api/events') {
       const sessionId = url.searchParams.get('session');

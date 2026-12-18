@@ -37,6 +37,7 @@
       <header>
         <p class="brand"><img src="/icon.svg" alt="" width="22" height="22">Vantage</p>
         <button id="new-chat" class="row-button"><svg aria-hidden="true"><use href="#i-compose"/></svg>New chat</button>
+        <button id="open-browser" class="row-button"><svg aria-hidden="true"><use href="#i-globe"/></svg>Browser</button>
       </header>
       <ul id="sessions"></ul>
       <footer>
@@ -81,6 +82,26 @@
     </section>
   </div>
 
+  <dialog id="browser" class="settings browser" aria-label="Browser">
+    <header>
+      <button id="browser-back" class="icon" aria-label="Back" disabled><svg aria-hidden="true"><use href="#i-back"/></svg></button>
+      <button id="browser-reload" class="icon" aria-label="Reload" disabled><svg aria-hidden="true"><use href="#i-reload"/></svg></button>
+      <form id="browser-go" class="address"><input id="browser-url" aria-label="Address" autocomplete="off" spellcheck="false" readonly></form>
+      <button id="browser-control" class="secondary" type="button">Take control</button>
+      <button id="close-browser" class="icon" aria-label="Close browser"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+    </header>
+    <div id="browser-tabs" class="browser-tabs" role="tablist" aria-label="Tabs"></div>
+    <div id="browser-screen" class="screen" tabindex="0" autofocus aria-label="The page. Take control to click and type in it.">
+      <img id="browser-frame" alt="">
+      <p id="browser-note" class="note">Opening the browser…</p>
+    </div>
+    <form id="browser-type" class="browser-type" hidden>
+      <input id="browser-text" aria-label="Type into the page" placeholder="Type into the page" autocomplete="off">
+      <button class="secondary">Type</button>
+      <button id="browser-enter" type="button" class="secondary">Enter</button>
+    </form>
+  </dialog>
+
   <dialog id="settings" class="settings" aria-labelledby="settings-title">
     <header>
       <h2 id="settings-title">Settings</h2>
@@ -100,6 +121,9 @@
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="8" y="8" width="8" height="8" rx="1.500" fill="currentColor"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M3.500 12h17M12 3.500c2.500 2.700 3.500 5.500 3.500 8.500s-1 5.800-3.500 8.500c-2.500-2.700-3.500-5.500-3.500-8.500s1-5.800 3.500-8.500z"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></symbol>
+    <symbol id="i-reload" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.100-5M19 4.500V8h-3.500"/></symbol>
     <symbol id="i-attach" viewBox="0 0 24 24"><path d="M19 11.500l-6.800 6.800a4.500 4.500 0 0 1-6.400-6.400l7.400-7.400a3 3 0 0 1 4.200 4.200l-7.300 7.300a1.500 1.500 0 0 1-2.100-2.100L15 7"/></symbol>
   </svg>
 </body>

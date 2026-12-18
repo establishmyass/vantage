@@ -273,6 +273,26 @@ time { font-variant-numeric: tabular-nums; }
   background: var(--glass-strong); border: 1px solid var(--edge); border-radius: 22px; box-shadow: var(--lift); overflow: hidden;
   backdrop-filter: blur(32px) saturate(1.6); -webkit-backdrop-filter: blur(32px) saturate(1.6);
 }
+/* The browser: the page itself, edge to edge, with a thin bar above it in the manner of a browser window. */
+.browser { width: min(1320px, calc(100vw - 32px)); height: min(920px, calc(100dvh - 32px)); display: none; flex-direction: column; }
+.browser[open] { display: flex; }
+.browser > header { display: flex; align-items: center; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+.browser .address { flex: 1; min-width: 0; }
+.browser .address input { width: 100%; padding: 6px 12px; border-radius: 99px; background: var(--control); border: 1px solid transparent; font-size: 13px; color: var(--soft); }
+.browser .address input:not([readonly]) { color: var(--text); border-color: var(--edge); }
+.browser-tabs { display: flex; gap: 4px; padding: 6px 10px 0; overflow-x: auto; }
+.browser-tabs:empty { display: none; }
+.browser-tabs button { max-width: 220px; padding: 5px 12px; border-radius: 9px 9px 0 0; color: var(--soft); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.browser-tabs button[aria-selected=true] { background: var(--control); color: var(--text); }
+.screen { position: relative; flex: 1; min-height: 0; display: grid; place-items: center; overflow: hidden; background: light-dark(#f3f3f5, #05070c); outline: none; }
+.screen img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; -webkit-user-drag: none; }
+.screen img:not([src]) { display: none; }
+.screen.held { box-shadow: inset 0 0 0 2px var(--accent); cursor: default; }
+.screen .note { position: absolute; color: var(--soft); font-size: 14px; }
+.screen .note:empty { display: none; }
+.browser-type { display: flex; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--line); }
+.browser-type input { flex: 1; min-width: 0; }
+.browser-type[hidden] { display: none; }
 .settings::backdrop { background: var(--scrim, rgb(0 0 0 / 50%)); backdrop-filter: blur(4px); }
 .settings > header { display: flex; justify-content: space-between; align-items: center; padding: 12px 12px 12px 22px; border-bottom: 1px solid var(--line); }
 .settings h2 { font-size: 17px; font-weight: 600; font-stretch: 112%; }
@@ -336,6 +356,12 @@ section > .channel + .channel { margin-top: 10px; }
 .segmented label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 @media (max-width: 720px) {
+  /* A phone shows the page at its real size and scrolls sideways, rather than shrinking it past reading. */
+  .browser > header { flex-wrap: wrap; }
+  .browser .address { order: 1; flex-basis: 100%; }
+  #browser-control { margin-left: auto; }
+  .screen { display: block; overflow: auto; }
+  .screen img { position: static; width: auto; height: 100%; max-width: none; }
   input:not([type=radio], [type=checkbox]), select, textarea { font-size: 16px; } /* Smaller text makes iOS zoom in on focus. */
   .app { grid-template-columns: minmax(0, 1fr); }
   .sidebar {

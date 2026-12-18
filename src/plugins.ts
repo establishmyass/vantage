@@ -28,6 +28,8 @@ export interface PluginContext {
   /** Runs `work` repeatedly. A slow run delays the next one, so runs never overlap. */
   every(ms: number, work: () => void | Promise<void>): void;
   onClose(cleanup: () => void | Promise<void>): void;
+  /** Runs before every tool call. Return a reason to turn the call away, such as a resource the user holds. */
+  guard(check: (call: ToolCall, context: ToolContext) => Promise<string | undefined>): void;
   /** A short line for the Settings page, such as "2 of 3 servers connected". */
   setNote(note: string): void;
 }
@@ -63,6 +65,7 @@ export class PluginHost {
   #loaded = new Map<string, Loaded>();
   #validators = new WeakMap<Tool, ValidateFunction | undefined>();
   #contributors: ((sessionId: string, text: string) => ContextBlock | undefined)[] = [];
+  #guards: ((call: ToolCall, context: ToolContext) => Promise<string | undefined>)[] = [];
   #timers = new Set<NodeJS.Timeout>();
   #cleanups: (() => void | Promise<void>)[] = [];
   #ajv = new Ajv2020({ strict: false, allErrors: true, validateFormats: false });
@@ -85,6 +88,7 @@ export class PluginHost {
         onUserMessage: (contribute) => this.#contributors.push(contribute),
         every: (ms, work) => this.#every(entry.name, ms, work),
         onClose: (cleanup) => this.#cleanups.push(cleanup),
+        guard: (check) => this.#guards.push(check),
         setNote: (note) => { entry.note = note; },
       });
       log('info', 'plugin.ready', { plugin: entry.name, tools: entry.tools.length });
@@ -174,6 +178,10 @@ export class PluginHost {
     if (problem) return result(`Invalid arguments: ${problem}`, true);
     let started = Date.now();
     try {
+      for (const check of this.#guards) {
+        const reason = await check(call, context);
+        if (reason) return result(reason, true);
+      }
       if (!tool.safe) {
         const { sessionId, signal, callId } = context;
         const verdict = await this.#permissions.allow({

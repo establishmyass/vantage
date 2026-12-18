@@ -7,6 +7,8 @@ import { memory, recall, saveMemory, searchMemories } from '../src/plugins/memor
 import { checkDue, fireDue, listRoutines, receiveHook, routines, runNow } from '../src/plugins/routines.ts';
 import { shell } from '../src/plugins/shell.ts';
 import { secretTools } from '../src/secrets.ts';
+import { Browser, browserTools } from '../src/browser.ts';
+import type { Tool } from '../src/types.ts';
 import { prepareFolders } from '../src/sandbox.ts';
 import { echo, fakeModel, kernel, tempDir } from './support.ts';
 
@@ -52,7 +54,7 @@ test('the memory review sees the conversation but never tool output', async (t) 
   // Load a second copy whose timer fires at once, to run the review without waiting.
   let review: () => unknown = () => {};
   await memory.setup({
-    ...services, setTools: () => {}, onUserMessage: () => {}, onClose: () => {}, setNote: () => {},
+    ...services, setTools: () => {}, onUserMessage: () => {}, onClose: () => {}, setNote: () => {}, guard: () => {},
     every: (_, work) => { review = work; },
   });
   await review();
@@ -283,5 +285,39 @@ test('secrets are filled in as a tool runs, hidden in what it returns, and asked
 
   await mcp.configure(JSON.stringify({ mcpServers: { demo: { command: 'node', args: [join(import.meta.dirname, 'mcp-server.ts')], env: { DEMO_SECRET: '{{secret:GITHUB_TOKEN}}' } } } }));
   assert.equal((await host.run(call('demo__whoami', { greeting: 'hey' }), context(session.id))).text, 'hey 2002 {{secret:GITHUB_TOKEN}}', 'add-on settings can name a secret');
+  await close();
+});
+
+test('while the user holds the browser the bot waits, and it can hand the browser over for a sign-in', isolated, async () => {
+  const { chmodSync } = await import('node:fs');
+  const dataDir = tempDir();
+  chmodSync(dataDir, 0o755);
+  prepareFolders(dataDir);
+  const browser = new Browser(dataDir, '/no/such/chromium');
+  const navigate: Tool = { name: 'browser__browser_navigate', description: '', input: { type: 'object' }, safe: true, run: async () => 'opened' };
+  const { host, permissions, store, close } = await kernel({ tools: [navigate, echo()], plugins: [browserTools(browser)], dataDir });
+  const session = store.createSession('none', 'm');
+
+  assert.match((await host.run(call('browser__browser_navigate', {}), context(session.id))).text, /The browser did not start: The browser quit as it started/);
+
+  browser.take();
+  const turned = await host.run(call('browser__browser_navigate', {}), context(session.id));
+  assert.ok(turned.isError);
+  assert.match(turned.text, /The user has taken control of the browser/);
+  assert.equal((await host.run(call('echo', { value: 'x' }), context(session.id))).text, 'echo: x', 'other tools carry on');
+  browser.giveBack();
+  assert.deepEqual(store.inbox(session.id).map((item) => [item.label, item.text.slice(0, 35)]), [['Browser', 'The user handed the browser back. T']]);
+
+  const shown = new Promise((resolve) => permissions.events.once('asked', resolve));
+  const handoff = host.run(call('browser_handoff', { reason: 'Sign in to the bank, then hand the browser back.' }), context(session.id));
+  await shown;
+  assert.equal(browser.holder, 'user', 'the user holds it while the bot waits');
+  assert.deepEqual(permissions.waiting(session.id).map((card) => [card.title, card.detail, card.options]), [['Take over the browser', 'Sign in to the bank, then hand the browser back.', ['Done']]]);
+  browser.giveBack();
+  assert.equal((await handoff).text, 'The user is done. The page may have changed, so take a new snapshot before you go on.');
+  assert.equal(browser.holder, 'bot');
+  const notes = store.inbox(session.id).filter((item) => item.label === 'Browser').length
+    + store.messages(session.id).filter(({ message }) => message.role === 'user' && message.content.some((block) => block.type === 'context' && block.label === 'Browser')).length;
+  assert.equal(notes, 1, 'a hand-off the bot asked for needs no extra message');
   await close();
 });
