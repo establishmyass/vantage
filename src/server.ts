@@ -19,6 +19,7 @@ import type { McpPlugin } from './plugins/mcp.ts';
 import { CHANNELS, telegramSetup, type Channel, type Channels, type Notifier } from './notify.ts';
 import { forgetMemory, listMemories } from './plugins/memory.ts';
 import { deleteRoutine, hookKey, listRoutines, MAX_HOOK_BODY, pauseRoutine, receiveHook, runNow } from './plugins/routines.ts';
+import { deleteWorkflow, getWorkflow, listWorkflows, runWorkflow } from './plugins/workflows.ts';
 import { deleteSkill, listSkills } from './plugins/skills.ts';
 import { braveKey, checkBraveKey } from './plugins/web.ts';
 import { PRESETS, type Models } from './providers/index.ts';
@@ -467,6 +468,20 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       const { sessionId, ran } = await runNow(store, Number(id));
       if (ran) agent.wake(sessionId);
       return { ran };
+    }],
+    ['GET', /^\/api\/workflows$/, () => listWorkflows(store)],
+    ['DELETE', /^\/api\/workflows\/(\d+)$/, ({ params: [id] }) => void deleteWorkflow(store, Number(id))],
+    /** Runs in a chat, which decides what it may do without asking and where it asks. Waits for the last step. */
+    ['POST', /^\/api\/workflows\/(\d+)\/run$/, async ({ params: [id], body }) => {
+      const workflow = getWorkflow(store, Number(id));
+      if (!workflow) throw new HttpError(404, 'This workflow no longer exists.');
+      const sessionId = text(body, 'sessionId');
+      requireSession(sessionId);
+      try {
+        return await runWorkflow(plugins, workflow, body.arguments ?? {}, { sessionId, signal: new AbortController().signal });
+      } catch (error) {
+        throw new HttpError(400, errorText(error));
+      }
     }],
     ['GET', /^\/api\/usage$/, () => store.usageSince(Date.now() - 30 * 86_400_000)],
   ];
