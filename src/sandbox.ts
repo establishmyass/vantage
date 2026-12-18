@@ -1,13 +1,14 @@
 import { spawn } from 'node:child_process';
-import { chmodSync, chownSync, existsSync, mkdirSync } from 'node:fs';
+import { chmodSync, chownSync, existsSync, lchownSync, lstatSync, mkdirSync, readdirSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 
 /**
  * Inside the container the kernel runs as root (an unprivileged user on the host) and everything the agent starts
  * runs as one of these users. They cannot read the kernel's database, its secrets, or each other's home folders.
- * The ids match the users created in deploy/Containerfile.
+ * Chromium has a user of its own, so no MCP server can read its logins. The ids match the users created in
+ * deploy/Containerfile.
  */
-export const USERS = { agent: 2001, mcp: 2002, delegate: 2003 } as const;
+export const USERS = { agent: 2001, mcp: 2002, delegate: 2003, browser: 2004 } as const;
 const WORK_GROUP = 2000;
 export type User = keyof typeof USERS;
 
@@ -26,6 +27,36 @@ export function prepareFolders(dataDir: string): void {
   make(join(dataDir, 'home'), 0o755);
   for (const user of Object.keys(USERS) as User[]) make(join(dataDir, 'home', user), 0o700, USERS[user]);
   make(join(dataDir, 'workspace'), 0o2770, USERS.agent);
+}
+
+/**
+ * Moves a folder from one user's home to another's and gives it to that user, if it is there and the new place is
+ * free. The kernel may change owners but not look into other users' folders, so it takes each folder before it
+ * looks inside, and gives it away once it is done there.
+ */
+export function moveHome(dataDir: string, from: User, name: string, to: User, newName: string): void {
+  const homes = [join(dataDir, 'home', from), join(dataDir, 'home', to)] as const;
+  const [source, target] = [join(homes[0], name), join(homes[1], newName)];
+  if (!isolated) return void (existsSync(source) && !existsSync(target) && renameSync(source, target));
+  const adopt = (path: string, last = true) => {
+    if (lstatSync(path).isDirectory()) {
+      chownSync(path, 0, WORK_GROUP);
+      for (const entry of readdirSync(path)) adopt(join(path, entry));
+    }
+    if (last) lchownSync(path, USERS[to], WORK_GROUP);
+  };
+  for (const home of homes) chownSync(home, 0, WORK_GROUP);
+  try {
+    if (existsSync(source) && !existsSync(target)) {
+      // Moving a folder to another parent takes write access to the folder itself, so it changes hands last.
+      adopt(source, false);
+      renameSync(source, target);
+      chownSync(target, USERS[to], WORK_GROUP);
+    }
+  } finally {
+    chownSync(homes[0], USERS[from], WORK_GROUP);
+    chownSync(homes[1], USERS[to], WORK_GROUP);
+  }
 }
 
 export type Launch = { file: string; args: string[]; env: Record<string, string>; cwd: string };

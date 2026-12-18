@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import type { Duplex, Readable, Writable } from 'node:stream';
 import { errorText, log } from './log.ts';
 import type { Plugin } from './plugins.ts';
-import { launch } from './sandbox.ts';
+import { launch, moveHome } from './sandbox.ts';
 import { accept, type Peer } from './websocket.ts';
 
 /**
@@ -231,9 +231,11 @@ export class Browser {
 
   async #start(): Promise<void> {
     if (this.#closed) throw new Error('Vantage is stopping.');
-    const profile = join(this.#dataDir, 'home/mcp/browser-profile');
+    // Before it had a user of its own, the browser ran as the MCP servers' user and kept its profile there.
+    moveHome(this.#dataDir, 'mcp', 'browser-profile', 'browser', 'profile');
+    const profile = join(this.#dataDir, 'home/browser/profile');
     // A lock left by a container that no longer exists would keep Chromium from opening the profile.
-    const { file, args, env, cwd } = launch(this.#dataDir, 'mcp', ['sh', '-c', 'mkdir -p "$1" downloads && rm -f "$1"/Singleton* && shift && exec "$@"', 'sh', profile,
+    const { file, args, env, cwd } = launch(this.#dataDir, 'browser', ['sh', '-c', 'mkdir -p "$1" downloads && rm -f "$1"/Singleton* && shift && exec "$@"', 'sh', profile,
       this.#executable, '--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
       '--password-store=basic', '--window-size=1280,860', '--lang=en-US', `--user-data-dir=${profile}`,
       '--remote-debugging-pipe', ...(this.#userAgent ? [`--user-agent=${this.#userAgent}`] : []), 'about:blank']);

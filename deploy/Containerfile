@@ -6,7 +6,8 @@ RUN apt-get update \
  && groupadd --gid 2000 work \
  && useradd --uid 2001 --gid 2000 --no-create-home --home-dir /data/home/agent --shell /bin/bash agent \
  && useradd --uid 2002 --gid 2000 --no-create-home --home-dir /data/home/mcp --shell /bin/bash mcp \
- && useradd --uid 2003 --gid 2000 --no-create-home --home-dir /data/home/delegate --shell /bin/bash delegate
+ && useradd --uid 2003 --gid 2000 --no-create-home --home-dir /data/home/delegate --shell /bin/bash delegate \
+ && useradd --uid 2004 --gid 2000 --no-create-home --home-dir /data/home/browser --shell /usr/sbin/nologin browser
 WORKDIR /app
 COPY package.json package-lock.json ./
 

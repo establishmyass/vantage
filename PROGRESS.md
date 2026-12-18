@@ -35,7 +35,7 @@ Last updated 2026-12-18. The design and its reasons are in [ARCHITECTURE.md](ARC
 | Passkeys as a second way to sign in | Built. Tested with a software authenticator and Chromium's virtual one |
 | A quieter look, in the manner of a system app | Built. Checked in Chromium at desktop and phone sizes in both themes, every text at WCAG AA contrast or better |
 
-107 tests run in the container with the same privileges as production. Three drive the real Chromium in the image.
+109 tests run in the container with the same privileges as production. Three drive the real Chromium in the image.
 
 ## Checked on a live server
 
@@ -110,6 +110,6 @@ The general-purpose platform comes first. Work on making money waits until it is
 
 1. Run the model-driven parts of this round against a real model once the GPU is free: rules, workflows, bots asking bots, and CAPTCHAs.
 2. Sign in to each plan once, and check the usage display against the vendor's own.
-3. Give each MCP server a user of its own. Today they all run as the browser's user.
+3. Give each MCP server a user of its own. Today they share one, so one could drive the browser through the add-on's address. The browser itself already runs apart.
 
 Not planned: a smaller image that fetches Chromium on first use. The browser is part of the core, so nearly every install would fetch it anyway, and a download at first use is one more way for it to fail.

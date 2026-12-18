@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { McpPlugin, parseMcpConfig } from '../src/plugins/mcp.ts';
@@ -9,7 +9,7 @@ import { shell } from '../src/plugins/shell.ts';
 import { secretTools } from '../src/secrets.ts';
 import { Browser, browserTools } from '../src/browser.ts';
 import type { Tool } from '../src/types.ts';
-import { prepareFolders } from '../src/sandbox.ts';
+import { launch, moveHome, prepareFolders, run, USERS, type User } from '../src/sandbox.ts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { echo, fakeModel, kernel, openStore, tempDir } from './support.ts';
@@ -194,6 +194,22 @@ test('MCP settings are checked before they are saved', () => {
 
 const isolated = process.getuid?.() === 0 ? {} : { skip: 'needs to start as root, as it does in the container' };
 
+test('the browser’s profile moves to a user of its own, out of reach of MCP servers', isolated, async () => {
+  const dataDir = tempDir();
+  chmodSync(dataDir, 0o755);
+  prepareFolders(dataDir);
+  const as = (user: User, command: string) => run(launch(dataDir, user, ['sh', '-c', command]), { signal: AbortSignal.timeout(10_000) });
+  // A profile as the browser left it when it ran as the MCP servers' user.
+  const old = 'mkdir -p ~/browser-profile/Default && chmod 700 ~/browser-profile ~/browser-profile/Default && echo cookie > ~/browser-profile/Default/Cookies && ln -s gone ~/browser-profile/SingletonLock';
+  assert.equal((await as('mcp', old)).code, 0);
+  for (let i = 0; i < 2; i++) {
+    moveHome(dataDir, 'mcp', 'browser-profile', 'browser', 'profile');
+    assert.equal((await as('browser', 'cat ~/profile/Default/Cookies; stat -c %u ~/profile/SingletonLock')).output, `cookie\n${USERS.browser}`);
+  }
+  assert.match((await as('mcp', `ls ~/browser-profile; ls ${dataDir}/home/browser`)).output, /No such file[\s\S]*Permission denied/);
+  assert.equal((await as('mcp', 'touch ~/still-mine')).code, 0, 'the MCP user keeps its own home');
+});
+
 test('the agent’s shell works in its folder and cannot reach the kernel’s secrets', isolated, async () => {
   const dataDir = tempDir();
   // mkdtemp makes it private to root. The real /data is open to pass through.
@@ -205,7 +221,7 @@ test('the agent’s shell works in its folder and cannot reach the kernel’s se
   const sh = async (command: string, extra = {}) => host.run(call('shell', { command, ...extra }), context());
 
   assert.equal((await sh('id -u; pwd; echo hi > note.txt; cat note.txt')).text, `2001\n${dataDir}/workspace\nhi`);
-  for (const secret of [`cat ${dataDir}/private/vantage.db`, `ls ${dataDir}/private`, `ls ${dataDir}/home/delegate`, `ls ${dataDir}/home/mcp`, `cat /proc/${process.pid}/environ`, `touch ${dataDir}/plugins/evil`]) {
+  for (const secret of [`cat ${dataDir}/private/vantage.db`, `ls ${dataDir}/private`, `ls ${dataDir}/home/delegate`, `ls ${dataDir}/home/mcp`, `ls ${dataDir}/home/browser`, `cat /proc/${process.pid}/environ`, `touch ${dataDir}/plugins/evil`]) {
     const { text } = await sh(secret);
     assert.match(text, /Permission denied/, secret);
   }

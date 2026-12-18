@@ -67,7 +67,17 @@ test('the user watches the shared browser, takes control, types, and the login o
   const watching = new AbortController();
   await browser.watch(({ data }) => frames.push(data), watching.signal);
   assert.equal(browser.view().running, true);
-  assert.deepEqual(listening().filter(({ port, uid }) => port === 9222 || uid === USERS.mcp), [], 'Chromium listens on no port, 9222 included');
+  assert.deepEqual(listening().filter(({ port, uid }) => port === 9222 || uid === USERS.browser), [], 'Chromium listens on no port, 9222 included');
+  // A process may end between the listing and the read.
+  const owners = readdirSync('/proc').filter((pid) => /^\d+$/.test(pid)).flatMap((pid) => {
+    try {
+      if (!readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes('--remote-debugging-pipe')) return [];
+      return [Number(/^Uid:\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, 'utf8'))![1])];
+    } catch {
+      return [];
+    }
+  });
+  assert.ok(owners.length > 0 && owners.every((uid) => uid === USERS.browser), 'Chromium runs as a user of its own, apart from the MCP servers');
   await assert.rejects(browser.navigate(`${base}/login`), /Take control/, 'the user acts only while holding the browser');
   browser.take();
   await browser.navigate(`${base}/login`);
@@ -136,7 +146,7 @@ test('the user watches the shared browser, takes control, types, and the login o
   assert.deepEqual(processes().filter(({ args }) => args.some((arg) => arg.includes(token))), [], 'no process shows the token in its arguments');
   const peek = await run(launch(dataDir, 'agent', ['cat', `/proc/${addon.pid}/environ`]), { signal: AbortSignal.timeout(10_000) });
   assert.ok(peek.code !== 0 && !peek.output.includes(token), 'the shell cannot read the add-on’s environment');
-  assert.deepEqual(listening().filter(({ port, uid }) => port === 9222 || uid === USERS.mcp), []);
+  assert.deepEqual(listening().filter(({ port, uid }) => port === 9222 || uid === USERS.browser), []);
 
   const chromium = processes().find(({ args }) => args.includes('--remote-debugging-pipe') && !args.some((arg) => arg.startsWith('--type=')))!;
   process.kill(chromium.pid, 'SIGKILL');
