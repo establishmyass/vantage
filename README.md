@@ -4,6 +4,7 @@ A personal AI agent that runs around the clock on your own server. You talk to i
 
 - **Your models.** Claude, ChatGPT, Grok and Google AI plans, or API keys from Anthropic, OpenAI, xAI, Google, OpenRouter and any compatible server. Pick one, or let it choose for each chat.
 - **One set of permissions.** Ask before you go, Approve for me, or Full access. The same rule covers the main chat and every agent it hands work to. Approve for me follows rules you write in your own words.
+- **Several bots.** Each with its own name, character, instructions, model, permissions, tools and memory. They share what they learn about you, and hand work to each other.
 - **Built for long work.** No step limit and no time limit. It survives outages, restarts and used-up plans, and it notices when it goes in circles.
 - **Plan usage in view.** How much of each 5-hour, daily and weekly limit is used and how much is left, with reset times, as each plan reports them.
 - **Locked down.** Signing in takes the access token and a code from an authenticator app, or a passkey, and guessing gets slower with every miss. The installer turns on a firewall that lets in SSH and the web only.
@@ -190,6 +191,14 @@ The key also works as `?key=`, or as a GitHub webhook secret. What a page, mail 
 Once the bot has done a chore you will want again, ask it to save it as a workflow. It keeps the exact steps it took, and turns what changes from run to run, such as a name or a date, into blanks to fill in. A workflow runs step by step with no model, so it costs nothing and goes the same way every time.
 
 Ask the bot to run one, have a routine run one ("run the backup workflow every night at 2"), or run one under Settings, Routines, Workflows, where you can also see its steps and delete it. Each step asks for permission like any other action. When a step fails during a routine, the chat wakes with what went wrong so the bot can finish the job, and you get an alert. Passwords and keys stay as their names, so a workflow never holds one.
+
+## Bots
+
+Under Settings, Bots. Each bot has its own name, personality, standing instructions, model for new chats, permissions and tools, and keeps its own facts and lessons. What one of them learns about you, all of them know. Pick the bot next to the message box when you start a chat. Telegram, Slack and Discord talk to the first bot.
+
+A bot hands a task to another with `bot_ask`. The other bot works on it in a chat of its own, which you can open and follow, and its answer wakes the chat that asked. A task passes from bot to bot three times at most, and the chat it lands in never has more freedom than the one that asked.
+
+Deleting a bot moves its chats to the first bot that is left, and what it learned stays, for every bot. The last bot cannot be deleted.
 
 ## Add your own tools
 

@@ -1,10 +1,12 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
+import type { Mode } from './permissions.ts';
+import type { Persona } from './persona.ts';
 import type { Vault } from './vault.ts';
 import type { ImageBlock, Message, Protocol, Session, StoredMessage, ToolSpec, Usage } from './types.ts';
 
 /** Append-only: to change the schema, add an entry. `PRAGMA user_version` records how many have run. */
-const MIGRATIONS = [
+export const MIGRATIONS = [
   `
   CREATE TABLE connections (
     id TEXT PRIMARY KEY,
@@ -65,6 +67,31 @@ const MIGRATIONS = [
   ALTER TABLE inbox ADD COLUMN label TEXT;
   `,
   `ALTER TABLE inbox ADD COLUMN image TEXT;`,
+  // The one bot there was until now, made from the settings that described it.
+  `
+  CREATE TABLE bots (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    persona TEXT NOT NULL,
+    instructions TEXT NOT NULL,
+    mode TEXT,
+    model TEXT,
+    tools TEXT,
+    created_at INTEGER NOT NULL
+  ) STRICT;
+  INSERT INTO bots (id, name, persona, instructions, model, created_at)
+    SELECT lower(hex(randomblob(16))), iif(persona = 'amadeus', 'Amadeus', 'Vantage'), iif(persona = 'amadeus', 'amadeus', 'blank'), coalesce(instructions, ''),
+      iif(auto = 'off' AND (connection LIKE 'agent:%' OR connection IN (SELECT id FROM connections)), json_object('connectionId', connection, 'model', coalesce(model, '')), NULL),
+      unixepoch() * 1000
+    FROM (SELECT
+      (SELECT value FROM settings WHERE key = 'persona') AS persona,
+      (SELECT value FROM settings WHERE key = 'instructions') AS instructions,
+      (SELECT value FROM settings WHERE key = 'auto_model') AS auto,
+      (SELECT value FROM settings WHERE key = 'last_connection') AS connection,
+      (SELECT value FROM settings WHERE key = 'last_model') AS model);
+  ALTER TABLE sessions ADD COLUMN bot_id TEXT REFERENCES bots(id);
+  UPDATE sessions SET bot_id = (SELECT id FROM bots);
+  `,
 ];
 
 export type Connection = {
@@ -79,11 +106,28 @@ export type Connection = {
 /** What a session's requests start with. Frozen per context window: see ARCHITECTURE.md, "Append-only history". */
 export type Prefix = { system: string; tools: ToolSpec[] };
 
+export type Bot = {
+  id: string;
+  name: string;
+  persona: Persona;
+  instructions: string;
+  /** Null follows the setting for every chat. */
+  mode: Mode | null;
+  /** What its new chats start on. Null lets Vantage pick. */
+  model: { connectionId: string; model: string } | null;
+  /** The plugins and add-ons it may use. Null is all of them, including ones added later. */
+  tools: string[] | null;
+  createdAt: number;
+};
+type BotRow = Omit<Bot, 'model' | 'tools'> & { model: string | null; tools: string | null };
+const toBot = (row: BotRow): Bot => ({ ...row, model: row.model ? JSON.parse(row.model) : null, tools: row.tools ? JSON.parse(row.tools) : null });
+const BOT_COLUMNS = 'id, name, persona, instructions, mode, model, tools, created_at AS createdAt';
+
 /** The conversation an agent keeps on its side, and the last of our messages it knows about. */
 export type AgentSession = { agent: string; id: string; seen: number };
 
 type SessionRow = {
-  id: string; title: string; connection_id: string; model: string; auto: number; mode: string | null; running: number; updated_at: number;
+  id: string; title: string; connection_id: string; model: string; auto: number; mode: string | null; bot_id: string; running: number; updated_at: number;
 };
 
 const toSession = (row: SessionRow): Session => ({
@@ -93,12 +137,14 @@ const toSession = (row: SessionRow): Session => ({
   model: row.model,
   auto: row.auto === 1,
   mode: row.mode,
+  botId: row.bot_id,
   running: row.running === 1,
   updatedAt: row.updated_at,
 });
 
 const CONNECTION_COLUMNS = 'id, label, protocol, base_url AS baseUrl, auth, context_limit AS contextLimit';
-const SESSION_COLUMNS = 'id, title, connection_id, model, auto, mode, running, updated_at';
+// A chat that an older version made after a rollback has no bot, and belongs to the first.
+const SESSION_COLUMNS = `id, title, connection_id, model, auto, mode, coalesce(bot_id, (SELECT id FROM bots ORDER BY created_at, rowid LIMIT 1)) AS bot_id, running, updated_at`;
 
 export class Store {
   readonly db: DatabaseSync;
@@ -159,8 +205,12 @@ export class Store {
     return { id, ...connection };
   }
 
+  /** Bots that started their chats on it go back to letting Vantage pick. */
   deleteConnection(id: string): void {
-    this.db.prepare('DELETE FROM connections WHERE id = ?').run(id);
+    this.transaction(() => {
+      this.db.prepare("UPDATE bots SET model = NULL WHERE model ->> '$.connectionId' = ?").run(id);
+      this.db.prepare('DELETE FROM connections WHERE id = ?').run(id);
+    });
   }
 
   connectionSecret(id: string): string {
@@ -171,6 +221,46 @@ export class Store {
 
   setConnectionSecret(id: string, secret: string): void {
     this.db.prepare('UPDATE connections SET secret = ? WHERE id = ?').run(this.#vault.seal(`connection:${id}`, secret), id);
+  }
+
+  // Bots. The oldest is the first: new chats, Telegram and chats without a bot of their own go to it.
+
+  bots(): Bot[] {
+    return (this.db.prepare(`SELECT ${BOT_COLUMNS} FROM bots ORDER BY created_at, rowid`).all() as BotRow[]).map(toBot);
+  }
+
+  bot(id: string): Bot | undefined {
+    const row = this.db.prepare(`SELECT ${BOT_COLUMNS} FROM bots WHERE id = ?`).get(id) as BotRow | undefined;
+    return row && toBot(row);
+  }
+
+  /** The bot a chat belongs to, or the first if the chat is gone. */
+  botOf(sessionId: string): Bot {
+    const id = this.session(sessionId)?.botId;
+    return (id && this.bot(id)) || this.bots()[0]!;
+  }
+
+  addBot(bot: Omit<Bot, 'id' | 'createdAt'>): Bot {
+    const id = randomUUID();
+    this.db.prepare('INSERT INTO bots (id, name, persona, instructions, created_at) VALUES (?, ?, ?, ?, ?)').run(id, bot.name, bot.persona, bot.instructions, Date.now());
+    return this.updateBot(id, bot);
+  }
+
+  updateBot(id: string, change: Partial<Omit<Bot, 'id' | 'createdAt'>>): Bot {
+    const bot = { ...this.bot(id)!, ...change };
+    this.db.prepare('UPDATE bots SET name = ?, persona = ?, instructions = ?, mode = ?, model = ?, tools = ? WHERE id = ?')
+      .run(bot.name, bot.persona, bot.instructions, bot.mode ?? null, bot.model ? JSON.stringify(bot.model) : null, bot.tools ? JSON.stringify(bot.tools) : null, id);
+    return bot;
+  }
+
+  /** Its chats go on with the first bot that is left, so nothing the user wrote is lost. There is always one bot. */
+  deleteBot(id: string): void {
+    this.transaction(() => {
+      const heir = this.bots().find((bot) => bot.id !== id);
+      if (!heir) throw new Error('There has to be at least one bot. Add another before you delete this one.');
+      this.db.prepare('UPDATE sessions SET bot_id = ? WHERE bot_id = ?').run(heir.id, id);
+      this.db.prepare('DELETE FROM bots WHERE id = ?').run(id);
+    });
   }
 
   // Sessions
@@ -184,12 +274,18 @@ export class Store {
     return row && toSession(row);
   }
 
-  createSession(connectionId: string, model: string, { title = 'New chat', auto = false, mode }: { title?: string; auto?: boolean; mode?: string } = {}): Session {
+  createSession(connectionId: string, model: string, { title = 'New chat', auto = false, mode, botId }: { title?: string; auto?: boolean; mode?: string; botId?: string } = {}): Session {
     const id = randomUUID();
     this.db
-      .prepare('INSERT INTO sessions (id, title, connection_id, model, auto, mode, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(id, title, connectionId, model, Number(auto), mode ?? null, Date.now());
+      .prepare('INSERT INTO sessions (id, title, connection_id, model, auto, mode, bot_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, title, connectionId, model, Number(auto), mode ?? null, botId ?? this.bots()[0]!.id, Date.now());
     return this.session(id)!;
+  }
+
+  /** A chat with a bot, the first if none is named, on the bot's model or on one Vantage picks. */
+  startChat({ botId, ...options }: { botId?: string; title?: string; mode?: string } = {}): Session {
+    const bot = (botId && this.bot(botId)) || this.bots()[0]!;
+    return this.createSession(bot.model?.connectionId ?? '', bot.model?.model ?? '', { ...options, auto: !bot.model, botId: bot.id });
   }
 
   updateSession(id: string, change: { title?: string; connectionId?: string; model?: string; auto?: boolean; mode?: string }): void {

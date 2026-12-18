@@ -105,11 +105,11 @@ export function surface<C extends ChatChannel>(notifier: Notifier, origin: strin
       };
       const paired = () => !!config()?.chatId;
 
-      /** The chat this app talks to, made when there is none. */
+      /** The chat this app talks to, with the first bot, made when there is none. */
       const chat = (fresh = false): string => {
         const id = store.setting(`${channel}_session`);
         if (!fresh && id && store.session(id)) return id;
-        const created = store.createSession('', '', { auto: true, title });
+        const created = store.startChat({ title });
         store.setSetting(`${channel}_session`, created.id);
         agent.events.emit('sessions');
         return created.id;

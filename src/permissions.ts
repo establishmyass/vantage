@@ -117,8 +117,10 @@ export class Permissions {
     return saved;
   }
 
+  /** The chat's own mode, else its bot's, else the one set for everything. */
   mode(sessionId: string): Mode {
-    const chosen = this.#store.session(sessionId)?.mode ?? this.#store.setting('mode');
+    const session = this.#store.session(sessionId);
+    const chosen = session?.mode ?? (session && this.#store.bot(session.botId)?.mode) ?? this.#store.setting('mode');
     return MODES.find((mode) => mode === chosen) ?? 'full';
   }
 
