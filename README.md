@@ -6,7 +6,7 @@ A personal AI agent that runs around the clock on your own server. You talk to i
 - **One set of permissions.** Ask before you go, Approve for me, or Full access. The same rule covers the main chat and every agent it hands work to. Approve for me follows rules you write in your own words.
 - **Built for long work.** No step limit and no time limit. It survives outages, restarts and used-up plans, and it notices when it goes in circles.
 - **Plan usage in view.** How much of each 5-hour, daily and weekly limit is used and how much is left, with reset times, as each plan reports them.
-- **Locked down.** Signing in takes the access token and a code from an authenticator app, and guessing gets slower with every miss. The installer turns on a firewall that lets in SSH and the web only.
+- **Locked down.** Signing in takes the access token and a code from an authenticator app, or a passkey, and guessing gets slower with every miss. The installer turns on a firewall that lets in SSH and the web only.
 - **Routines.** Standing work that starts on a schedule, when a web page changes, when mail arrives, or when another service calls its address. Quiet checks cost no model call.
 - **A browser you can watch.** One Chromium that keeps its logins. Watch the bot work, take over for a sign-in, a code or a CAPTCHA, and hand it back.
 - **Your apps.** Linear, Notion, Sentry, Vercel, Supabase or any MCP server, with a Sign in button for apps that ask. Web search and reading, one mailbox, GitHub, Stripe, and stock trading through Alpaca (play money until you switch).
@@ -28,6 +28,8 @@ curl -fsSL https://raw.githubusercontent.com/establishmyass/vantage/main/install
 
 It asks for the domain, builds the image, gets a certificate through [Caddy](https://caddyserver.com), and asks how much the bot may do by itself and which models to connect. At the end it shows your access token, a QR code for your authenticator app and ten recovery codes. Put them in a password manager. The recovery codes are shown only once.
 
+Once signed in, add a passkey under Settings, Account, and sign in with your fingerprint, face or screen lock from then on. Adding one asks for a code from the authenticator app.
+
 It also sets up the server: a firewall that lets in SSH, HTTP and HTTPS only, automatic security updates, and kernel settings that ignore redirects and source routing. Rules you already had stay, and it lists them. SSH is left as it is. If it takes passwords, the installer says so, and the firewall turns away an address that keeps trying. Set `VANTAGE_FIREWALL=off` if you manage the firewall yourself.
 
 Run the same line again to update. Your data and settings stay, and if the new version does not start, the previous one is put back. To install without questions, set `VANTAGE_DOMAIN` first. The top of [install.sh](install.sh) lists the other settings.
@@ -37,6 +39,8 @@ Without a domain, Vantage listens on the server itself only. Open a tunnel and g
 ```sh
 ssh -N -L 8787:127.0.0.1:8787 root@your-server
 ```
+
+Passkeys need a name rather than an IP address, so for them go to <http://vantage.localhost:8787> instead.
 
 ## Connect models
 
@@ -71,7 +75,7 @@ as-vantage systemctl --user restart vantage
 
 ### A new access token
 
-If the token got out, replace it. Every browser has to sign in again.
+If the token got out, replace it. Every browser has to sign in again. Passkeys stay: under Settings, Account, remove any you do not know, which also signs out every other browser.
 
 ```sh
 openssl rand -hex 32 | tr -d '\n' | as-vantage podman secret create --replace vantage-access-token -

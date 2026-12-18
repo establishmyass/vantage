@@ -26,7 +26,8 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | [Agent Client Protocol](https://agentclientprotocol.com) for subscriptions | One protocol drives all four vendors' agents, and its permission requests are what lets them share one approval queue. | Headless modes: each has its own flags and output, and no way to ask. |
 | Caddy | Gets and renews certificates with no setup. | nginx with certbot: two programs and a timer. |
 | `nodemailer` for email, `uqr` for the QR code | Neither has dependencies of its own. | Writing SMTP by hand: TLS upgrades and odd servers are where mail breaks. |
-| Codes from an authenticator app (TOTP) | Works offline with any authenticator and any password manager, in about 40 lines. | Passkeys: the better answer, but they need a domain and a browser for the first one, which the setup in a terminal does not have. |
+| Codes from an authenticator app (TOTP) | Works offline with any authenticator and any password manager, in about 40 lines. | Passkeys alone: they need a name rather than an IP address and a browser for the first one, which the setup in a terminal does not have. |
+| Passkeys (WebAuthn) without a library | With attestation "none" the browser hands over the public key itself, so checking a sign-in is byte slicing and `node:crypto`, with no CBOR. | SimpleWebAuthn: a dependency for about 100 lines. Attestation: it proves the maker of the device, which a single owner does not need. |
 | Vendor SDKs (`@anthropic-ai/sdk`, `openai`) | Streaming and errors are theirs to keep correct. Their retries are off, because the loop does its own. | LiteLLM or another gateway: one more service that would hold every key. |
 | Rootless Podman with Quadlet | systemd starts, restarts and health-checks the container like any service. | Docker: a root daemon. |
 
@@ -48,6 +49,7 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/sandbox.ts` | Starts every child process as an unprivileged user, and kills the whole group when it is stopped. |
 | `src/server.ts` | Sign-in, the JSON API, the event stream, static files. |
 | `src/security.ts` | Codes from the authenticator app, recovery codes, and slowing down guessing. |
+| `src/passkeys.ts` | Passkeys: one-time challenges, adding one, and checking a sign-in with it. |
 | `src/notify.ts` | Alerts by email, webhook and text message, and the bot's own `notify_user`. |
 | `src/addons.ts` | Ready-made MCP servers (browser, Linear, Notion, Sentry, Vercel, Supabase, trading, payments, GitHub), set up with a form. |
 | `src/browser.ts` | The one Chromium: starts it, streams its screen, passes the user's input, and decides who holds it. |
@@ -184,7 +186,8 @@ From outside in:
 
 1. The firewall lets in SSH, HTTP and HTTPS. Nothing else on the server can be reached.
 2. Signing in takes the access token (256 random bits) and a 6-digit code from an authenticator app. Each code works once. Ten recovery codes, stored hashed, stand in for a lost phone. A browser stays signed in for 30 days, in a cookie that scripts cannot read and other sites cannot send. A new access token or a new authenticator key signs every browser out.
-3. Each address gets five tries, then waits 1, 2, 4 minutes and longer between them, up to a day. Once someone has the token but keeps getting the code wrong, everyone waits, and the owner gets an alert with their address. Caddy runs on its own network (pasta), which keeps each visitor's real address, and sets `X-Forwarded-For` itself, dropping any the visitor sent.
+3. A passkey signs in by itself. The device must check that it is the user (fingerprint, face or PIN), the passkey works for Vantage's own address only, each challenge works once and for 5 minutes, and a passkey whose count goes backwards is refused as a copy. Adding one takes a signed-in browser and a fresh code from the authenticator app, so a stolen cookie cannot leave a way back in, and the owner gets an alert. Passkeys stay when the token or the authenticator key changes. Settings, Account lists them, and removing one signs out every other browser.
+4. Each address gets five tries, then waits 1, 2, 4 minutes and longer between them, up to a day. Failed passkeys count too. Once someone has the token but keeps getting the code wrong, everyone waits, and the owner gets an alert with their address. Passkeys are not held up by that, so the owner can still get in. Caddy runs on its own network (pasta), which keeps each visitor's real address, and sets `X-Forwarded-For` itself, dropping any the visitor sent.
 
 Then inside:
 
@@ -208,6 +211,9 @@ The agent does have open internet access and can use whatever you put in its wor
 - **`web_fetch` checks an address before it connects.** A name that resolves to a public address and then, a moment later, to a private one gets through. The shell can reach those anyway, but asks first.
 - **Real-money trading is one setting away.** Alpaca's server places orders when asked. The `trading-with-guardrails` skill asks before each real order, but a skill is advice to the model, not a lock. Keep live trading off unless you watch it.
 - **Guessing limits are kept in memory.** A restart clears them, which only the server's owner can cause.
+- **Passkey challenges are kept in memory, up to 10,000.** A flood of sign-in attempts can push out the owner's before it is used. The token and code still work.
+- **Passkeys need a name.** Browsers refuse them on an IP address. Through a tunnel, use `vantage.localhost` instead of `127.0.0.1`.
+- **Any passkey is taken.** Without attestation nothing proves which device or password manager holds the key.
 - **No automatic backup.** See the README for a manual one.
 - **Memory search matches words, not meaning.** Embeddings are the next step once there are enough notes for that to matter.
 - **Schedules are intervals**, not calendar rules. A daily task drifts by an hour when the clocks change.
