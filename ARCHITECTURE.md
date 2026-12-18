@@ -51,7 +51,9 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/notify.ts` | Alerts by email, webhook and text message, and the bot's own `notify_user`. |
 | `src/addons.ts` | Ready-made MCP servers (browser, Linear, Notion, Sentry, Vercel, Supabase, trading, payments, GitHub), set up with a form. |
 | `src/browser.ts` | The one Chromium: starts it, streams its screen, passes the user's input, and decides who holds it. |
-| `src/telegram.ts` | Chat over Telegram: pairing, messages, files, voice notes, and cards with buttons. |
+| `src/surface.ts` | What every chat app shares: one chat and `/new`, typing, replies and files, cards with buttons, pairing, alerts. |
+| `src/telegram.ts` | Telegram's side of that, over its Bot API and long polling. |
+| `src/slack.ts` | Slack's side of that, over Socket Mode and the Web API. |
 | `src/voice.ts` | Speech to text through any service with OpenAI's transcription API. |
 | `src/files.ts` | Uploads into the workspace and downloads from it, as the agent's user. |
 | `src/secrets.ts` | Passwords and keys the bot uses by name, filled in as a tool runs and masked in what comes back. |
@@ -168,7 +170,7 @@ The built-in plugins, beyond the loop's own tools:
 | `routines` | `routine_create`, `routine_list`, `routine_update`, `routine_delete` | No. A routine only puts a prompt in the chat it belongs to, and each run asks like any other |
 | `secrets` | `secret_request`, `secret_list` | No. A request shows a masked field, and the bot learns only that it was saved |
 | `computer` | `browser_handoff` | No. It gives the browser to the user and waits |
-| `telegram` | None. It carries the chat to Telegram and back | |
+| `telegram`, `slack` | None. They carry a chat to the app and back | |
 
 **Routines.** A routine is a prompt and what starts it: a time, a changed page, new mail, or a call to `/hooks/<id>`. Vantage checks pages and the inbox itself, so a quiet check costs no model call. What a page, mail or caller sent enters the chat as context next to the prompt, never as the user's words, so the reviewer does not take it for the user's wish. A webhook's key is a bearer token, `?key=`, or a GitHub signature of the body, compared in constant time. The model never sees it.
 
@@ -195,7 +197,7 @@ Then inside:
 5. Caddy runs in its own container, with no access to Vantage's data or secrets. Of the server's loopback ports, its network reaches Vantage's only.
 6. Passwords and tokens for alerts are stored encrypted, like API keys, and never sent back to the browser. Only the webhook's host is shown.
 7. A file the bot links to is served as a download unless it is a picture, so a page the bot wrote never runs as this site. Reads and writes of the workspace run as the agent's user.
-8. The Telegram bot answers only the account that opened its one-time pairing link. Taps on buttons from anyone else are ignored, and no card asks for a secret there.
+8. A chat app answers only the account that sent its one-time pairing code, which Telegram takes as a link. Taps on buttons from anyone else are ignored, and no card asks for a secret there.
 
 The agent does have open internet access and can use whatever you put in its workspace. The system prompt tells it to treat web pages and files as information, which lowers the risk of prompt injection but does not remove it. Do not keep keys in the workspace.
 
@@ -215,6 +217,8 @@ The agent does have open internet access and can use whatever you put in its wor
 - **On a phone the browser shows at desktop width.** It scrolls sideways.
 - **Apps without Dynamic Client Registration cannot sign in yet**, Asana and Atlassian among them. A token in the Authorization header still works for apps that take one.
 - **Telegram shows tables as aligned text.** Its HTML has none, so they come as a block in a fixed-width font. Wide letters, such as Chinese, push their row out of line.
+- **Slack shows no typing.** Its typing status works only in the threads of AI apps.
+- **A Slack connection that dies without closing** is noticed at the next hourly reconnect. Slack's own refreshes come every few hours, and Node's WebSocket client, like a browser's, cannot send pings.
 - **No speech out.** Replies are text, in the app and in Telegram.
 - **Rollback restores the program, not the database.** Migrations only add, so the previous version can still read it. Keep it that way.
 - **`node:sqlite` is a release candidate** in Node 26. It sits behind `store.ts`, so it can be replaced in one place.

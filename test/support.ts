@@ -1,7 +1,9 @@
+import { createHash } from 'node:crypto';
 import { mkdtempSync } from 'node:fs';
-import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
+import type { Duplex } from 'node:stream';
 import { join } from 'node:path';
 import { Agent, type Timing } from '../src/agent.ts';
 import { Agents } from '../src/agents.ts';
@@ -166,3 +168,59 @@ export const readBody = async (request: IncomingMessage): Promise<string> => {
   for await (const chunk of request) chunks.push(chunk);
   return Buffer.concat(chunks).toString();
 };
+
+export type TestSocket = { url: string; send(data: unknown): void; close(code: number): void; destroy(): void; closedWith?: number };
+
+/**
+ * Just enough of RFC 6455 for the fake chat servers: the handshake, unfragmented frames, pings and closing. Each
+ * message is JSON. `open` gets every new socket and returns what to do with the messages that come in on it.
+ */
+export function acceptWebSockets(server: Server, open: (socket: TestSocket) => (message: any) => void): TestSocket[] {
+  const sockets: TestSocket[] = [];
+  server.on('upgrade', (request: IncomingMessage, raw: Duplex) => {
+    const accept = createHash('sha1').update(`${request.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64');
+    raw.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    raw.on('error', () => {});
+    const frame = (opcode: number, payload: Buffer) => {
+      const size = payload.length < 126 ? 0 : payload.length < 65_536 ? 2 : 8;
+      const head = Buffer.alloc(2 + size);
+      head[0] = 0x80 | opcode;
+      head[1] = size === 0 ? payload.length : size === 2 ? 126 : 127;
+      if (size === 2) head.writeUInt16BE(payload.length, 2);
+      if (size === 8) head.writeBigUInt64BE(BigInt(payload.length), 2);
+      return Buffer.concat([head, payload]);
+    };
+    const socket: TestSocket = {
+      url: request.url!,
+      send: (data) => raw.write(frame(1, Buffer.from(JSON.stringify(data)))),
+      close: (code) => raw.end(frame(8, Buffer.from([code >> 8, code & 255]))),
+      destroy: () => raw.destroy(),
+    };
+    sockets.push(socket);
+    const receive = open(socket);
+    let buffer = Buffer.alloc(0);
+    raw.on('data', (chunk: Buffer) => {
+      buffer = Buffer.concat([buffer, chunk]);
+      while (buffer.length >= 2) {
+        let length = buffer[1]! & 0x7f;
+        let at = 2;
+        if (length === 126) [length, at] = [buffer.length >= 4 ? buffer.readUInt16BE(2) : Infinity, 4];
+        else if (length === 127) [length, at] = [buffer.length >= 10 ? Number(buffer.readBigUInt64BE(2)) : Infinity, 10];
+        const mask = buffer[1]! & 0x80 ? buffer.subarray(at, at + 4) : undefined;
+        if (mask) at += 4;
+        if (buffer.length < at + length) return;
+        const payload = Buffer.from(buffer.subarray(at, at + length));
+        if (mask) for (let i = 0; i < payload.length; i++) payload[i]! ^= mask[i % 4]!;
+        const opcode = buffer[0]! & 0x0f;
+        buffer = buffer.subarray(at + length);
+        if (opcode === 1) receive(JSON.parse(payload.toString()));
+        if (opcode === 9) raw.write(frame(10, payload));
+        if (opcode === 8) {
+          socket.closedWith = payload.length >= 2 ? payload.readUInt16BE(0) : 1005;
+          raw.end(frame(8, payload.subarray(0, 2)));
+        }
+      }
+    });
+  });
+  return sockets;
+}

@@ -16,12 +16,14 @@ export type Channels = {
   sms?: { sid: string; token: string; from: string; to: string };
   /** A bot the user made with @BotFather. It works once they send it the pairing code from their own account. */
   telegram?: { token: string; bot: string; chatId?: number; pairing?: string };
+  /** A Slack app in Socket Mode. It works once the user sends it the pairing code in a direct message. */
+  slack?: { appToken: string; botToken: string; bot: string; team: string; user?: string; chatId?: string; pairing?: string };
 };
 export type Channel = keyof Channels;
-export const CHANNELS: Channel[] = ['email', 'webhook', 'sms', 'telegram'];
+export const CHANNELS: Channel[] = ['email', 'webhook', 'sms', 'telegram', 'slack'];
 /** Apps the user chats with the bot in. Each answers only the paired account, at `chatId`, and shows questions as cards. */
-export type ChatChannel = 'telegram';
-const CHATS: Channel[] = ['telegram'];
+export type ChatChannel = 'telegram' | 'slack';
+const CHATS: Channel[] = ['telegram', 'slack'];
 
 /** Calls the Telegram Bot API. The token is part of the address, so it never goes into an error or a log. */
 export async function telegramCall<T>(api: string, token: string, method: string, body: object = {}, signal = AbortSignal.timeout(TIMEOUT_MS)): Promise<T> {
@@ -52,13 +54,15 @@ export class Notifier {
   #sent = new Map<string, number>();
 
   readonly telegramApi: string;
+  readonly slackApi: string;
   /** How each chat app that is running sends a message. */
   readonly chats = new Map<Channel, (text: string) => Promise<unknown>>();
 
-  constructor(store: Store, origin: string, telegramApi = 'https://api.telegram.org') {
+  constructor(store: Store, origin: string, telegramApi = 'https://api.telegram.org', slackApi = 'https://slack.com/api') {
     this.#store = store;
     this.#origin = origin;
     this.telegramApi = telegramApi;
+    this.slackApi = slackApi;
   }
 
   /** Stored sealed, passwords and all, so one setting holds everything. */
@@ -68,13 +72,14 @@ export class Notifier {
 
   /** What the web app may see. Passwords, tokens and the webhook's path never leave the server. */
   view() {
-    const { email, webhook, sms, telegram } = this.channels();
+    const { email, webhook, sms, telegram, slack } = this.channels();
     const chat = (setup?: { bot: string; chatId?: unknown; pairing?: string }) => setup && { bot: setup.bot, paired: !!setup.chatId, pairing: setup.chatId ? undefined : setup.pairing };
     return {
       email: email && { host: email.host, port: email.port, user: email.user, from: email.from, to: email.to },
       webhook: webhook && { url: `${new URL(webhook.url).origin}/…` },
       sms: sms && { sid: sms.sid, from: sms.from, to: sms.to },
       telegram: chat(telegram),
+      slack: slack && { ...chat(slack), team: slack.team },
     };
   }
 
@@ -159,7 +164,7 @@ export const notifyTool = (notifier: Notifier): Plugin => ({
     setTools([{
       name: 'notify_user',
       safe: true,
-      description: 'Alert the user by email, webhook, text message or Telegram, through the channels they set up under Settings, Alerts. For news they should hear about while away from the chat: a scheduled check that found something, an opportunity with a deadline, a long job that finished. Not for ordinary replies, which they read in the chat.',
+      description: 'Alert the user by email, webhook, text message, Telegram or Slack, through the channels they set up under Settings, Alerts. For news they should hear about while away from the chat: a scheduled check that found something, an opportunity with a deadline, a long job that finished. Not for ordinary replies, which they read in the chat.',
       input: {
         type: 'object', additionalProperties: false, required: ['title', 'text'],
         properties: { title: { type: 'string', minLength: 1, maxLength: 120 }, text: { type: 'string', minLength: 1, maxLength: 1500 } },
