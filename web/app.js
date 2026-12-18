@@ -1205,7 +1205,7 @@ async function alertsPane() {
   };
   const nodes = [
     el('p', { textContent: 'When the bot waits for your answer, hits an error or gets stuck, it tells you here too, so you hear of it with the app closed. One message per chat and kind every two minutes at most.' }),
-    ...Object.entries(CHANNELS).map(channel),
+    el('section', {}, ...Object.entries(CHANNELS).map(channel)),
   ];
   alertNote = undefined;
   return nodes;
