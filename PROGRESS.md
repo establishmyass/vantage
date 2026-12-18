@@ -21,10 +21,25 @@ Last updated 2026-12-18. The design and its reasons are in [ARCHITECTURE.md](ARC
 | Alerts by email, webhook and text message | Built and tested. Text messages with a stand-in for Twilio only |
 | One-line installer, setup questions, Caddy with HTTPS, rollback | Built. Run on Ubuntu 26.04 |
 | Firewall, kernel network settings and automatic security updates from the installer | Built. Run on Ubuntu 26.04 |
+| Routines started by a schedule, a changed page, new mail or a webhook | Built and tested. Webhook keys as a bearer token, `?key=` and a GitHub signature |
+| Files and pictures in a chat, and downloads of what the bot makes | Built and tested. Checked in Chromium |
+| Secrets the bot uses without seeing them | Built and tested |
+| One browser that keeps its logins, a live view, take over and hand back | Built and tested against real Chromium in the production image. Checked in the app at desktop and phone size |
+| Apps that need a sign-in: Linear, Notion, Sentry, Vercel, Supabase, or any by address | Built. Tested against a stand-in sign-in server only |
+| Telegram: chat, pictures, files, voice notes, cards with buttons, alerts | Built. Tested against a stand-in for Telegram's API only |
+| Voice in the app | Built. Tested with a stand-in speech service and Chromium's fake microphone |
+| Rules in the user's own words for Approve for me | Built. Tested with a scripted reviewer only |
 
-65 tests run in the container with the same privileges as production.
+80 tests run in the container with the same privileges as production. One drives the real Chromium in the image.
 
 ## Checked on a live server
+
+The latest release, installed over the previous one with the one-line installer on Ubuntu 26.04:
+
+- The update kept the data, the token and two-step sign-in, and the service came back healthy with no errors in its log.
+- In a container from the image it built, with production's privileges, all 80 tests passed and none were skipped. That includes the real browser: a login that survives a restart, typing into a page, the bot reading the page through the add-on, and the bot turned away while the user holds the browser.
+- Over public HTTPS, the browser's live view and speech to text refused a visitor who was not signed in. A forged sign-in return from an app got the "Not connected" page.
+- Not checked live: anything that needs a model, since none was reachable for this run, and anything behind the owner's own sign-in.
 
 With a local open model (Qwen4 35B-A3B, reached through an SSH tunnel) driving a throwaway instance built from the image the installer builds:
 
@@ -80,10 +95,17 @@ Earlier, with the first version: a server reboot, a frozen process, and a backup
 - **Real Claude, GPT, Grok or Gemini models through an API key.**
 - **Debian, and Ubuntu 24.04.** Their Podman versions accept the service files. No full install was run, so Caddy on its own network (pasta) has run only with Podman 5.
 - **Safari and real phones.**
+- **Telegram's real API, real sign-ins to Linear, Notion, Sentry, Vercel or Supabase, and a real speech service.** Each was tested against a stand-in that follows the published protocol.
+- **Whether a real model follows the rules for Approve for me.** The test checks that the rules reach the reviewer, with a scripted reply.
 
 ## Next
 
+The general-purpose platform comes first. Work on making money waits until it is solid.
+
 1. Sign in to each plan once, and check the usage display against the vendor's own.
-2. Passkeys, as a second way to sign in.
-3. A hard approval step for real-money orders, enforced by Vantage rather than by a skill.
-4. A smaller image: Chromium makes it 1.3 GB instead of 0.5 GB. It could be fetched when the browser add-on is first turned on.
+2. Several bots, each with its own persona, memory, tools and permissions, that can hand work to one another.
+3. Close the browser's DevTools port to the bot's shell, for example with a pipe in place of a port.
+4. Workflows that the bot records once and Vantage replays without a model, for chores that do not change.
+5. Slack and Discord as chat surfaces, the way Telegram works now. Spoken replies.
+6. Passkeys, as a second way to sign in.
+7. A smaller image: Chromium makes it 1.3 GB instead of 0.5 GB.
