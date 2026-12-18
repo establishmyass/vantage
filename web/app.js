@@ -1464,6 +1464,7 @@ async function toolsPane() {
   const secretError = el('p', { className: 'error', role: 'alert' });
   const secrets = block('secrets', 'Secrets', names.length ? String(names.length) : 'None', names.length > 0,
     el('p', { textContent: 'Passwords and keys the bot uses by name, such as {{secret:GITHUB_TOKEN}} in a command or in an add-on’s settings. It never sees the values, and they are hidden again in anything a tool returns. The bot asks for one when it needs it.' }),
+    el('p', { textContent: 'For sites that want a code from an authenticator app, save the text key the site shows under “Can’t scan the QR code?”. The bot then signs in with the current code by itself.' }),
     names.length > 0 && el('ul', { className: 'list' }, ...names.map((name) => {
       const remove = el('button', { type: 'button', className: 'text-button danger', textContent: 'Delete' });
       remove.onclick = working(remove, secretError, async () => { await api('DELETE', `/secrets/${name}`); reopen('secrets', `Deleted ${name}.`); });

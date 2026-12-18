@@ -54,7 +54,7 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/telegram.ts` | Chat over Telegram: pairing, messages, files, voice notes, and cards with buttons. |
 | `src/voice.ts` | Speech to text through any service with OpenAI's transcription API. |
 | `src/files.ts` | Uploads into the workspace and downloads from it, as the agent's user. |
-| `src/secrets.ts` | Passwords and keys the bot uses by name, filled in as a tool runs and masked in what comes back. |
+| `src/secrets.ts` | Passwords and keys the bot uses by name, filled in as a tool runs and masked in what comes back. Also the current code of an authenticator key. |
 | `skills/` | Skills that ship with Vantage, in the Agent Skills format. |
 | `src/persona.ts` | The system prompt: Amadeus or a blank slate, then the working principles. |
 | `src/setup.ts` | The setup questions in the terminal, then the access token and two-step sign-in. |
@@ -110,7 +110,7 @@ Two things do not ask. Tools marked `safe` only touch Vantage's own notes, sched
 
 **Guards.** A plugin can turn a tool call away before the permission check, with a reason the model reads. The browser uses one: while the user holds it, the bot's browser tools are refused, and the bot hears when it comes back.
 
-**Secrets.** A tool input names a secret as `{{secret:NAME}}`. The person approving the call sees the name. The value goes in only as the tool runs, and in the result the value, URL-encoded or in base64, turns back into the name. So the model never reads it, and neither does the reviewer.
+**Secrets.** A tool input names a secret as `{{secret:NAME}}`. The person approving the call sees the name. The value goes in only as the tool runs, and in the result the value, URL-encoded or in base64, turns back into the name. So the model never reads it, and neither does the reviewer. A secret that holds an authenticator key, in base32 or as an `otpauth://` address with its digits, period and algorithm, also works as `{{totp:NAME}}`: the current code goes in, and it is masked in results for five minutes, by which time it no longer works.
 
 ## Long runs
 
@@ -213,6 +213,7 @@ The agent does have open internet access and can use whatever you put in its wor
 - **Schedules are intervals**, not calendar rules. A daily task drifts by an hour when the clocks change.
 - **The browser's DevTools port is open to the bot's shell.** It listens on the loopback address, which the shell shares. A command could drive the browser without the add-on, and without the guard that pauses it while the user holds the browser. In Ask before you go, that command still asks first.
 - **On a phone the browser shows at desktop width.** It scrolls sideways.
+- **Sign-in codes are time-based only.** Counter-based (HOTP) keys and Steam's codes do not work.
 - **Apps without Dynamic Client Registration cannot sign in yet**, Asana and Atlassian among them. A token in the Authorization header still works for apps that take one.
 - **Telegram shows no tables.** Its HTML has none, so they come through as plain text.
 - **No speech out.** Replies are text, in the app and in Telegram.
