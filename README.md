@@ -196,7 +196,7 @@ Ask the bot to run one, have a routine run one ("run the backup workflow every n
 
 Under Settings, Bots. Each bot has its own name, personality, standing instructions, model for new chats, permissions and tools, and keeps its own facts and lessons. What one of them learns about you, all of them know. Pick the bot next to the message box when you start a chat. Telegram, Slack and Discord talk to the first bot.
 
-A bot hands a task to another with `bot_ask`. The other bot works on it in a chat of its own, which you can open and follow, and its answer wakes the chat that asked. A task passes from bot to bot three times at most, and the chat it lands in never has more freedom than the one that asked.
+A bot hands a task to another with `bot_ask`. The other bot works on it in a chat of its own, which you can open and follow, and its answer wakes the chat that asked. A task passes from bot to bot three times at most, one chat asks other bots ten times an hour at most, and the chat a task lands in never has more freedom than the one that asked.
 
 Deleting a bot moves its chats to the first bot that is left, and what it learned stays, for every bot. The last bot cannot be deleted.
 

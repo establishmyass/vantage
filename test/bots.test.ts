@@ -9,7 +9,7 @@ import { Browser } from '../src/browser.ts';
 import type { Config } from '../src/config.ts';
 import { Notifier } from '../src/notify.ts';
 import { PERSONAS } from '../src/persona.ts';
-import { bots } from '../src/plugins/bots.ts';
+import { bots, MAX_ASKS } from '../src/plugins/bots.ts';
 import { control } from '../src/plugins/control.ts';
 import { McpPlugin } from '../src/plugins/mcp.ts';
 import { listMemories, memory, MIGRATIONS as MEMORY_MIGRATIONS, recall, saveMemory } from '../src/plugins/memory.ts';
@@ -188,6 +188,27 @@ test('bots that keep handing a task to each other are stopped after a few steps'
   assert.equal(answers.length, 1);
   assert.match(answers[0]!, /Heard back\./, 'a bot answers only after the bot it asked has answered it');
   assert.equal(texts(store, chat.id).at(-1), 'assistant: Heard back.');
+  model.close();
+  await close();
+});
+
+test('a bot that asks again every time it hears back is stopped after a few asks', async () => {
+  // Each ask is worded differently, so the check for a bot repeating itself does not catch it first.
+  let round = 0;
+  const model = await fakeModel('anthropic', Array(60).fill((body: any) => {
+    if (!JSON.stringify(body.system).includes('You are Ann')) return { text: 'Done.' };
+    return JSON.stringify(body.messages.at(-1)).includes('tool_result') ? { text: 'Waiting.' } : { calls: [{ name: 'bot_ask', input: { bot: 'Ben', task: `Once more, round ${++round}.` } }] };
+  }));
+  const { store, agent, connect, close } = await kernel({ plugins: [bots] });
+  const own = { connectionId: connect(model, 'anthropic').id, model: 'test-model' };
+  store.updateBot(store.bots()[0]!.id, { name: 'Ann', model: own });
+  store.addBot({ ...BOT, name: 'Ben', model: own });
+  const chat = store.startChat();
+  agent.send(chat.id, 'Start');
+  await settle(store, agent);
+
+  assert.equal(store.sessions().length, 1 + MAX_ASKS, 'the chat that asked and one chat per ask');
+  assert.ok(texts(store, chat.id).some((line) => line.includes(`${MAX_ASKS} times in the last hour`)), 'the next ask was refused with the reason');
   model.close();
   await close();
 });
