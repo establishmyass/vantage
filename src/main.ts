@@ -7,6 +7,7 @@ import { loadConfig } from './config.ts';
 import { log } from './log.ts';
 import { Permissions } from './permissions.ts';
 import { PluginHost } from './plugins.ts';
+import { bots } from './plugins/bots.ts';
 import { control } from './plugins/control.ts';
 import { delegate } from './plugins/delegate.ts';
 import { McpPlugin } from './plugins/mcp.ts';
@@ -49,7 +50,7 @@ const mcp = new McpPlugin(config.origin);
 
 const notifier = new Notifier(store, config.origin);
 const services = { dataDir: config.dataDir, store, models, agent, permissions, tasks, secrets };
-for (const plugin of [control, memory, routines, shell, web, email, skills, secretTools, browserTools(browser), notifyTool(notifier), telegram(notifier, config.origin), delegate, mcp]) await plugins.load(plugin, services, true);
+for (const plugin of [control, memory, routines, shell, web, email, skills, secretTools, browserTools(browser), notifyTool(notifier), telegram(notifier, config.origin), delegate, bots, mcp]) await plugins.load(plugin, services, true);
 // Plugins baked into an image built on top of this one, then the user's own.
 await plugins.loadInstalled(join(import.meta.dirname, '../extensions'), services);
 await plugins.loadInstalled(join(config.dataDir, 'plugins'), services);

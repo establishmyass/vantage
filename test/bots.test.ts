@@ -9,6 +9,7 @@ import { Browser } from '../src/browser.ts';
 import type { Config } from '../src/config.ts';
 import { Notifier } from '../src/notify.ts';
 import { PERSONAS } from '../src/persona.ts';
+import { bots } from '../src/plugins/bots.ts';
 import { control } from '../src/plugins/control.ts';
 import { McpPlugin } from '../src/plugins/mcp.ts';
 import { listMemories, memory, MIGRATIONS as MEMORY_MIGRATIONS, recall, saveMemory } from '../src/plugins/memory.ts';
@@ -124,6 +125,70 @@ test('a chat’s own permissions come first, then its bot’s, then the setting 
   assert.deepEqual([plain, benChat, own].map(({ id }) => permissions.mode(id)), ['auto', 'ask', 'full']);
   store.updateBot(ben.id, { mode: null });
   assert.equal(permissions.mode(benChat.id), 'auto');
+  await close();
+});
+
+test('a bot hands a task to another, in a chat of its own, and the answer wakes the chat that asked', async () => {
+  // Whether the answer arrives during the asking turn or after it, the asking bot replies to it once.
+  const annModel = await fakeModel('anthropic', Array(3).fill((body: any) => {
+    const last = JSON.stringify(body.messages.at(-1));
+    return last.includes('answered') ? { text: 'Ben says 42.' }
+      : last.includes('tool_result') ? { text: 'Ben is on it.' }
+      : { calls: [{ name: 'bot_ask', input: { bot: 'ben', task: 'What is 6 times 7?' } }] };
+  }));
+  const benModel = await fakeModel('chat', [{ text: '42' }]);
+  const { store, agent, connect, close } = await kernel({ plugins: [bots] });
+  const ann = store.updateBot(store.bots()[0]!.id, { name: 'Ann', model: { connectionId: connect(annModel, 'anthropic').id, model: 'test-model' } });
+  const ben = store.addBot({ ...BOT, name: 'Ben', model: { connectionId: connect(benModel, 'chat', 100_000, 'Other').id, model: 'test-model' } });
+  const chat = store.startChat({ mode: 'ask' });
+  assert.deepEqual([chat.botId, chat.connectionId, chat.auto], [ann.id, ann.model!.connectionId, false], 'a chat starts on its bot’s model');
+
+  agent.send(chat.id, 'Ask Ben');
+  await settle(store, agent);
+  const asked = store.sessions().find((session) => session.botId === ben.id)!;
+  assert.deepEqual([asked.title, asked.connectionId, asked.mode], ['Ann: What is 6 times 7?', ben.model!.connectionId, 'ask'],
+    'on Ben’s model, and no freer than the chat that asked');
+  assert.match(JSON.stringify(benModel.requests[0]), /Ann, another of your user's bots, hands you this task[\s\S]*What is 6 times 7\?/);
+  assert.equal(texts(store, asked.id).at(-1), 'assistant: 42');
+  assert.ok(annModel.requests.some((body) => /Ben answered[\s\S]*42/.test(JSON.stringify(body.messages.at(-1)))));
+  assert.equal(texts(store, chat.id).at(-1), 'assistant: Ben says 42.');
+  assert.equal(store.messages(chat.id).filter(({ message }) => message.role === 'user' && message.content.some((block) => block.type === 'context' && block.label === 'Answer from a bot')).length, 1);
+
+  agent.send(asked.id, 'And 7 times 7?');
+  await settle(store, agent);
+  assert.equal(texts(store, chat.id).at(-1), 'assistant: Ben says 42.', 'the answer goes back once, and talking to Ben later stays with Ben');
+  annModel.close();
+  benModel.close();
+  await close();
+});
+
+test('bots that keep handing a task to each other are stopped after a few steps', async () => {
+  // Each bot passes on any task it gets, and is done once it hears back.
+  const model = await fakeModel('anthropic', Array(40).fill((body: any) => {
+    const last = JSON.stringify(body.messages.at(-1));
+    if (last.includes('answered')) return { text: 'Heard back.' };
+    if (last.includes('tool_result')) return { text: 'Waiting.' };
+    const other = JSON.stringify(body.system).includes('You are Ann') ? 'Ben' : 'Ann';
+    return { calls: [{ name: 'bot_ask', input: { bot: other, task: 'Pass this on.' } }] };
+  }));
+  const { store, agent, connect, close } = await kernel({ plugins: [bots] });
+  const own = { connectionId: connect(model, 'anthropic').id, model: 'test-model' };
+  store.updateBot(store.bots()[0]!.id, { name: 'Ann', model: own });
+  store.addBot({ ...BOT, name: 'Ben', model: own });
+  const chat = store.startChat();
+  agent.send(chat.id, 'Start');
+  await settle(store, agent);
+
+  const chats = store.sessions();
+  assert.equal(chats.length, 4, 'the chat that started it and three steps down the line');
+  const last = chats.find((session) => texts(store, session.id).some((line) => line.includes('the limit')));
+  assert.ok(last, 'the last in line was told to do it itself');
+  const answers = store.messages(chat.id).flatMap(({ message }) => (message.role === 'user' ? message.content : []))
+    .flatMap((block) => (block.type === 'context' && block.label === 'Answer from a bot' ? [block.text] : []));
+  assert.equal(answers.length, 1);
+  assert.match(answers[0]!, /Heard back\./, 'a bot answers only after the bot it asked has answered it');
+  assert.equal(texts(store, chat.id).at(-1), 'assistant: Heard back.');
+  model.close();
   await close();
 });
 

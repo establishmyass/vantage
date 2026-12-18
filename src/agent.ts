@@ -554,7 +554,7 @@ export class Agent {
   async #review(action: Action): Promise<{ allow: boolean; reason: string }> {
     const session = this.#store.session(action.sessionId)!;
     const asked = this.#history(session.id).flatMap((message) => (message.role === 'user' ? message.content : []))
-      .flatMap((block) => (block.type === 'text' || (block.type === 'context' && block.label === 'Routine') ? [block.text] : []));
+      .flatMap((block) => (block.type === 'text' || (block.type === 'context' && (block.label === 'Routine' || block.label === 'Asked by a bot')) ? [block.text] : []));
     const { allow, ask } = this.#permissions.rules();
     const list = (title: string, rules: string[]) => (rules.length ? [`${title}:`, ...rules.map((rule) => `- ${rule}`)] : []);
     const rules = [...list('Allow without asking', allow), ...list('Always ask first', ask)].join('\n');
