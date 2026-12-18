@@ -15,7 +15,7 @@ import { PERSONAS, persona } from './persona.ts';
 import type { PluginHost } from './plugins.ts';
 import { checkAccount, emailAccount, type Account } from './plugins/email.ts';
 import type { McpPlugin } from './plugins/mcp.ts';
-import { CHANNELS, type Channel, type Channels, type Notifier } from './notify.ts';
+import { CHANNELS, telegramSetup, type Channel, type Channels, type Notifier } from './notify.ts';
 import { forgetMemory, listMemories } from './plugins/memory.ts';
 import { deleteRoutine, hookKey, listRoutines, MAX_HOOK_BODY, pauseRoutine, receiveHook, runNow } from './plugins/routines.ts';
 import { deleteSkill, listSkills } from './plugins/skills.ts';
@@ -352,9 +352,15 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       if (typeof body.reviewMemory === 'boolean') store.setSetting('review_memory', body.reviewMemory ? 'on' : 'off');
       if (timezone) store.setSetting('timezone', oneOf(timezone, [...Intl.supportedValuesOf('timeZone'), 'UTC'], 'timezone'));
     }],
-    ['PUT', /^\/api\/alerts\/(\w+)$/, ({ params: [name], body }) => {
+    ['PUT', /^\/api\/alerts\/(\w+)$/, async ({ params: [name], body }) => {
       const channel = oneOf(name!, CHANNELS, 'channel');
-      notifier.save(channel, body.off === true ? null : alertConfig(channel, body, notifier.channels()[channel]));
+      const saved = notifier.channels()[channel];
+      let setup: Channels[Channel] | null = null;
+      if (body.off !== true && channel === 'telegram') {
+        const token = optionalText(body, 'token') ?? notifier.channels().telegram?.token ?? '';
+        setup = await telegramSetup(notifier.telegramApi, token, notifier.channels().telegram).catch((error) => { throw new HttpError(400, errorText(error)); });
+      } else if (body.off !== true) setup = alertConfig(channel, body, saved);
+      notifier.save(channel, setup);
       return notifier.view();
     }],
     ['POST', /^\/api\/alerts\/(\w+)\/test$/, async ({ params: [name] }) => {

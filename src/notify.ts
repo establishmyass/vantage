@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { createTransport } from 'nodemailer';
 import { errorText, log } from './log.ts';
 import type { Plugin } from './plugins.ts';
@@ -13,9 +14,27 @@ export type Channels = {
   webhook?: { url: string };
   /** Through Twilio. */
   sms?: { sid: string; token: string; from: string; to: string };
+  /** A bot the user made with @BotFather. It works once they send it the pairing code from their own account. */
+  telegram?: { token: string; bot: string; chatId?: number; pairing?: string };
 };
 export type Channel = keyof Channels;
-export const CHANNELS: Channel[] = ['email', 'webhook', 'sms'];
+export const CHANNELS: Channel[] = ['email', 'webhook', 'sms', 'telegram'];
+
+/** Calls the Telegram Bot API. The token is part of the address, so it never goes into an error or a log. */
+export async function telegramCall<T>(api: string, token: string, method: string, body: object = {}, signal = AbortSignal.timeout(TIMEOUT_MS)): Promise<T> {
+  const response = await fetch(`${api}/bot${token}/${method}`, { method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const answer = await response.json().catch(() => ({})) as { ok?: boolean; result?: T; description?: string };
+  if (!answer.ok) throw new Error(`Telegram answered: ${answer.description ?? response.status}`);
+  return answer.result as T;
+}
+
+/** Checks a bot token with Telegram, and makes the code that pairs the bot with the user's account. */
+export async function telegramSetup(api: string, token: string, saved?: Channels['telegram']): Promise<NonNullable<Channels['telegram']>> {
+  if (!/^\d+:[\w-]{30,}$/.test(token)) throw new Error('A bot token looks like 123456789:AAH… and comes from @BotFather in Telegram.');
+  if (saved?.token === token) return saved;
+  const me = await telegramCall<{ username: string }>(api, token, 'getMe');
+  return { token, bot: me.username, pairing: randomBytes(12).toString('base64url') };
+}
 
 const HEADINGS: Record<Alert['kind'], string> = {
   waiting: 'Waiting for you', error: 'Something went wrong', blocked: 'Stuck', security: 'Sign-in attempt', update: 'News',
@@ -29,9 +48,12 @@ export class Notifier {
   #origin: string;
   #sent = new Map<string, number>();
 
-  constructor(store: Store, origin: string) {
+  readonly telegramApi: string;
+
+  constructor(store: Store, origin: string, telegramApi = 'https://api.telegram.org') {
     this.#store = store;
     this.#origin = origin;
+    this.telegramApi = telegramApi;
   }
 
   /** Stored sealed, passwords and all, so one setting holds everything. */
@@ -41,11 +63,12 @@ export class Notifier {
 
   /** What the web app may see. Passwords, tokens and the webhook's path never leave the server. */
   view() {
-    const { email, webhook, sms } = this.channels();
+    const { email, webhook, sms, telegram } = this.channels();
     return {
       email: email && { host: email.host, port: email.port, user: email.user, from: email.from, to: email.to },
       webhook: webhook && { url: `${new URL(webhook.url).origin}/…` },
       sms: sms && { sid: sms.sid, from: sms.from, to: sms.to },
+      telegram: telegram && { bot: telegram.bot, paired: !!telegram.chatId, pairing: telegram.chatId ? undefined : telegram.pairing },
     };
   }
 
@@ -66,10 +89,13 @@ export class Notifier {
     const key = `${alert.kind}:${alert.sessionId ?? ''}`;
     const now = Date.now();
     if (now - (this.#sent.get(key) ?? 0) < QUIET_MS) return 'quiet';
-    const channels = Object.keys(this.channels()) as Channel[];
+    const configured = this.channels();
+    const channels = (Object.keys(configured) as Channel[]).filter((channel) => channel !== 'telegram' || configured.telegram?.chatId);
     if (!channels.length) return 'off';
     this.#sent.set(key, now);
     for (const channel of channels) {
+      // Telegram gets the question itself, with buttons to answer it, so a second message would only repeat it.
+      if (channel === 'telegram' && alert.kind === 'waiting') continue;
       this.#send(channel, alert).catch((error) => log('warn', 'alert.failed', { channel, error: errorText(error) }));
     }
     return 'sent';
@@ -96,6 +122,10 @@ export class Notifier {
         method: 'POST', signal, headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ kind: alert.kind, title: alert.title, message: alert.text, sessionId: alert.sessionId, url: link, text, content: text.slice(0, 2000) }),
       }));
+    } else if (channel === 'telegram') {
+      const { token, chatId } = config as NonNullable<Channels['telegram']>;
+      if (!chatId) throw new Error('Open the pairing link first, so the bot knows who you are.');
+      await telegramCall(this.telegramApi, token, 'sendMessage', { chat_id: chatId, text: `${subject}\n\n${body}`.slice(0, 4096), link_preview_options: { is_disabled: true } }, signal);
     } else {
       const sms = config as NonNullable<Channels['sms']>;
       // One SMS segment holds 160 characters, so keep it to a couple of them.
@@ -123,7 +153,7 @@ export const notifyTool = (notifier: Notifier): Plugin => ({
     setTools([{
       name: 'notify_user',
       safe: true,
-      description: 'Alert the user by email, webhook or text message, through the channels they set up under Settings, Alerts. For news they should hear about while away from the chat: a scheduled check that found something, an opportunity with a deadline, a long job that finished. Not for ordinary replies, which they read in the chat.',
+      description: 'Alert the user by email, webhook, text message or Telegram, through the channels they set up under Settings, Alerts. For news they should hear about while away from the chat: a scheduled check that found something, an opportunity with a deadline, a long job that finished. Not for ordinary replies, which they read in the chat.',
       input: {
         type: 'object', additionalProperties: false, required: ['title', 'text'],
         properties: { title: { type: 'string', minLength: 1, maxLength: 120 }, text: { type: 'string', minLength: 1, maxLength: 1500 } },

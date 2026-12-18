@@ -1073,6 +1073,9 @@ const CHANNELS = {
   sms: ['Text message', 'Through Twilio, which charges per message. Use numbers with a + and the country code.', [
     ['sid', 'Account SID', 'AC…'], ['token', 'Auth token', '', 'password'], ['from', 'From', '+15551234567', 'tel'], ['to', 'To', '+15557654321', 'tel'],
   ]],
+  telegram: ['Telegram', 'Chat with the bot from Telegram, answer its questions with a tap, and get alerts there. In Telegram, ask @BotFather for a new bot, then paste the token it gives you.', [
+    ['token', 'Bot token', '123456789:AAH…', 'password'],
+  ]],
 };
 /** Never sent back from the server: left empty, the saved one stays. */
 const SECRET_FIELDS = new Set(['password', 'url', 'token']);
@@ -1098,7 +1101,12 @@ async function alertsPane() {
     const test = el('button', { type: 'button', className: 'secondary', textContent: 'Send a test' });
     const off = el('button', { type: 'button', className: 'text-button danger', textContent: 'Turn off' });
     if (alertNote?.id === id) note.textContent = alertNote.text;
-    const form = el('form', {}, el('p', { textContent: about }),
+    const bot = id === 'telegram' && saved.telegram;
+    const pairing = bot && (bot.paired
+      ? el('p', { className: 'soft' }, 'Paired. Write to ', el('a', { href: `https://t.me/${bot.bot}`, target: '_blank', rel: 'noopener', textContent: `@${bot.bot}` }), ' in Telegram.')
+      : el('p', {}, 'Now open ', el('a', { href: `https://t.me/${bot.bot}?start=${bot.pairing}`, target: '_blank', rel: 'noopener', textContent: `t.me/${bot.bot}` }),
+        ' where you use Telegram and press Start. Only the account that does this can use the bot.'));
+    const form = el('form', {}, el('p', { textContent: about }), pairing,
       ...(id === 'email' ? [0, 2, 4].map((start) => el('div', { className: 'pair' }, ...inputs.slice(start, start + 2))) : inputs),
       el('div', { className: 'actions' }, save, ...(on ? [test, off] : [])), note, error);
     const reopen = (text) => {
@@ -1120,7 +1128,7 @@ async function alertsPane() {
       reopen();
     });
     return el('details', { className: 'channel', open: on || alertNote?.id === id },
-      el('summary', {}, icon('chevron'), name, el('span', { className: `badge${on ? ' on' : ''}`, textContent: on ? 'On' : 'Off' })), form);
+      el('summary', {}, icon('chevron'), name, el('span', { className: `badge${on ? ' on' : ''}`, textContent: !on ? 'Off' : bot && !bot.paired ? 'Not paired' : 'On' })), form);
   };
   const nodes = [
     el('p', { textContent: 'When the bot waits for your answer, hits an error or gets stuck, it tells you here too, so you hear of it with the app closed. One message per chat and kind every two minutes at most.' }),
