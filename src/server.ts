@@ -7,6 +7,7 @@ import { addAddon, addConnector, addonsView, removeAddon } from './addons.ts';
 import type { Agent } from './agent.ts';
 import type { Agents } from './agents.ts';
 import type { Browser, Input } from './browser.ts';
+import { MAX_AUDIO, saveVoice, transcribe, voiceSetup, voiceView } from './voice.ts';
 import type { Config } from './config.ts';
 import { fileSize, MAX_PICTURE, MAX_UPLOAD, pictureType, readWorkspaceFile, saveUpload, streamWorkspaceFile, workspacePath } from './files.ts';
 import { errorText, log } from './log.ts';
@@ -230,6 +231,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       auto: store.setting('auto_model') !== 'off',
       recoveryCodes: twoFactor.recoveryLeft(),
       alerts: notifier.view(),
+      voice: !!voiceSetup(store),
     },
   });
 
@@ -381,7 +383,12 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     }],
     ['GET', /^\/api\/tools$/, () => {
       const { password: _, ...account } = emailAccount(store) ?? ({} as Partial<Account>);
-      return { search: { brave: !!braveKey(store) }, email: account.address ? account : null, addons: addonsView(mcp.config()), servers: mcp.status(), skills: listSkills(config.dataDir) };
+      return { search: { brave: !!braveKey(store) }, voice: voiceView(store), email: account.address ? account : null, addons: addonsView(mcp.config()), servers: mcp.status(), skills: listSkills(config.dataDir) };
+    }],
+    ['PUT', /^\/api\/tools\/voice$/, async ({ body }) => {
+      if (body.off === true) return void store.setSecret('voice', '');
+      await saveVoice(store, { url: optionalText(body, 'url'), key: optionalText(body, 'key'), model: optionalText(body, 'model') })
+        .catch((error) => { throw new HttpError(400, errorText(error)); });
     }],
     ['PUT', /^\/api\/tools\/search$/, async ({ body }) => {
       if (body.off === true) return void store.setSecret('brave_search', '');
@@ -583,6 +590,16 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       const name = decodeURIComponent(String(request.headers['x-file-name'] ?? 'file'));
       const path = await saveUpload(config.dataDir, name, await readBody(request, MAX_UPLOAD));
       return json(200, { path });
+    }
+    if (request.method === 'POST' && url.pathname === '/api/transcribe') {
+      // Audio, which a cross-site form cannot send either.
+      const type = String(request.headers['content-type'] ?? '');
+      if (!type.startsWith('audio/')) throw new HttpError(415, 'Expected a recording.');
+      try {
+        return json(200, { text: await transcribe(store, await readBody(request, MAX_AUDIO), type) });
+      } catch (error) {
+        throw new HttpError(400, errorText(error));
+      }
     }
     const download = request.method === 'GET' && /^\/api\/files\/(.+)$/.exec(url.pathname);
     if (download) {

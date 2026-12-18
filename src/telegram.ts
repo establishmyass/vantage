@@ -5,6 +5,7 @@ import { telegramCall, type Notifier } from './notify.ts';
 import type { Approval } from './permissions.ts';
 import type { Plugin } from './plugins.ts';
 import type { ImageBlock } from './types.ts';
+import { transcribe } from './voice.ts';
 
 /**
  * Talk to the bot from Telegram. Messages from the paired account go to one chat, which /new replaces, and the bot's
@@ -13,13 +14,14 @@ import type { ImageBlock } from './types.ts';
 
 type Message = {
   message_id: number; chat: { id: number; type: string }; text?: string; caption?: string;
-  photo?: { file_id: string }[]; document?: { file_id: string; file_name?: string }; reply_to_message?: { message_id: number };
+  photo?: { file_id: string }[]; document?: { file_id: string; file_name?: string }; voice?: { file_id: string; mime_type?: string };
+  reply_to_message?: { message_id: number };
 };
 type Update = { update_id: number; message?: Message; callback_query?: { id: string; data?: string; message?: Message } };
 
 const POLL_SECONDS = 25;
 const MAX_TEXT = 4000;
-const HELP = 'Write here to talk to Vantage, and send pictures or files. /new starts a new chat, /stop stops the bot in this one. Questions and alerts come here too.';
+const HELP = 'Write or speak here to talk to Vantage, and send pictures or files. /new starts a new chat, /stop stops the bot in this one. Questions and alerts come here too.';
 
 /** The Markdown the bot writes, as the little HTML Telegram shows. */
 export function telegramHtml(markdown: string): string {
@@ -127,11 +129,14 @@ export const telegram = (notifier: Notifier, origin: string): Plugin => ({
       }
     });
 
-    const download = async (fileId: string, name: string): Promise<{ path: string; size: number; image?: ImageBlock }> => {
+    const fetchFile = async (fileId: string): Promise<Buffer> => {
       const file = await call<{ file_path?: string }>('getFile', { file_id: fileId });
       const response = await fetch(`${notifier.telegramApi}/file/bot${config()!.token}/${file.file_path}`, { signal: AbortSignal.any([closed.signal, AbortSignal.timeout(120_000)]) });
       if (!file.file_path || !response.ok) throw new Error('Telegram did not hand over the file.');
-      const data = Buffer.from(await response.arrayBuffer());
+      return Buffer.from(await response.arrayBuffer());
+    };
+    const download = async (fileId: string, name: string): Promise<{ path: string; size: number; image?: ImageBlock }> => {
+      const data = await fetchFile(fileId);
       const path = await saveUpload(dataDir, name, data);
       const mediaType = pictureType(path);
       return { path, size: data.length, image: mediaType && data.length <= MAX_PICTURE ? { type: 'image', mediaType, path, data: data.toString('base64') } : undefined };
@@ -150,7 +155,7 @@ export const telegram = (notifier: Notifier, origin: string): Plugin => ({
       }
       const message = update.message;
       if (!message || message.chat.type !== 'private') return;
-      const text = message.text ?? message.caption ?? '';
+      let text = message.text ?? message.caption ?? '';
       if (message.chat.id !== setup.chatId) {
         // Anyone can find the bot. Only the account that sends the code from Settings gets to use it.
         if (!setup.chatId && setup.pairing && text === `/start ${setup.pairing}`) {
@@ -169,6 +174,14 @@ export const telegram = (notifier: Notifier, origin: string): Plugin => ({
         return void await send('Stopped.');
       }
       if (text === '/start' || text === '/help') return void await send(HELP);
+      if (message.voice) {
+        try {
+          text = await transcribe(store, await fetchFile(message.voice.file_id), message.voice.mime_type ?? 'audio/ogg');
+        } catch (error) {
+          return void await send(errorText(error));
+        }
+        if (!text) return void await send('I could not make out any words.');
+      }
       const card = message.reply_to_message && cards.get(message.reply_to_message.message_id);
       if (card?.kind === 'question' && permissions.waiting().some((approval) => approval.id === card.id)) {
         permissions.answer(card.id, text);

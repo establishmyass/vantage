@@ -106,6 +106,7 @@ test('the whole program: sign-in, chat over the event stream, kill, restart, res
     assert.ok([401, 404].includes((await app.call('GET', path)).status), path);
   }
   assert.equal((await app.call('POST', '/api/browser/take')).status, 401);
+  assert.equal((await app.call('POST', '/api/transcribe', {}, { 'content-type': 'audio/webm' })).status, 401);
   const forged = await app.call('GET', '/connectors/callback?state=forged&code=x&error_description=%3Cscript%3Ealert(1)%3C/script%3E');
   assert.equal(forged.status, 200, 'an app’s sign-in comes back without our cookie');
   assert.match(forged.body, /Not connected[\s\S]*not one Vantage started/);
@@ -113,6 +114,7 @@ test('the whole program: sign-in, chat over the event stream, kill, restart, res
   assert.equal((await app.call('POST', '/api/login', { token: `${TOKEN}x` })).status, 401);
   assert.match(await app.login(), /HttpOnly; SameSite=Strict/);
   assert.equal((await app.call('POST', '/api/sessions', {}, { 'content-type': 'text/plain' })).status, 415, 'a cross-site form cannot post');
+  assert.equal((await app.call('POST', '/api/transcribe', {}, { 'content-type': 'text/plain' })).status, 415, 'nor send a recording');
 
   assert.equal((await app.call('POST', '/api/connections', { baseUrl: 'file:///etc/passwd', protocol: 'chat' })).status, 400);
   assert.equal((await app.call('POST', '/api/connections', { baseUrl: 'http://127.0.0.1:1/v1', protocol: 'chat' })).status, 400);

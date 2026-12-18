@@ -12,6 +12,8 @@ import { deleteSkill, listSkills, loadSkills, parseSkill, skills } from '../src/
 import { fetchPage, parseBing, web } from '../src/plugins/web.ts';
 import { fileSize, pictureType, readWorkspaceFile, saveUpload, workspacePath } from '../src/files.ts';
 import { launch, prepareFolders, run, USERS } from '../src/sandbox.ts';
+import { saveVoice, transcribe, voiceView } from '../src/voice.ts';
+import { Readable } from 'node:stream';
 import { fakeModel, kernel, tempDir, texts } from './support.ts';
 
 const call = (name: string, input: Record<string, unknown>) => ({ type: 'tool_call' as const, id: 'c1', name, input });
@@ -244,4 +246,34 @@ test('a picture goes to each kind of model as a picture, and to an agent as its 
     model.close();
     await close();
   }
+});
+
+test('speech turns into text through any service with OpenAI’s API, and a key never goes to another address', async () => {
+  const heard: { auth?: string; model: string; file: string; type: string }[] = [];
+  const service = createServer(async (request, response) => {
+    const form = await new Request('http://x', { method: 'POST', headers: request.headers as Record<string, string>, body: Readable.toWeb(request) as ReadableStream, duplex: 'half' } as RequestInit).formData();
+    const file = form.get('file') as File;
+    heard.push({ auth: request.headers.authorization, model: String(form.get('model')), file: file.name, type: file.type });
+    if (form.get('model') === 'nope') return void response.writeHead(404, { 'content-type': 'application/json' }).end('{"error":{"message":"The model nope does not exist"}}');
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ text: ' Call Ada at five. ' }));
+  }).listen(0, '127.0.0.1');
+  await new Promise((resolve) => service.once('listening', resolve));
+  const url = `http://127.0.0.1:${(service.address() as AddressInfo).port}/v1`;
+  const { store, close } = await kernel();
+
+  await assert.rejects(transcribe(store, Buffer.from('x'), 'audio/webm'), /not set up/);
+  await assert.rejects(saveVoice(store, { url: 'ftp://x', model: 'm' }), /starts with https:\/\//);
+  await saveVoice(store, { url, key: 'sk-voice', model: 'gpt-4o-mini-transcribe' });
+  assert.deepEqual(heard.at(-1), { auth: 'Bearer sk-voice', model: 'gpt-4o-mini-transcribe', file: 'voice.wav', type: 'audio/wav' }, 'saving tries it once');
+  assert.equal(await transcribe(store, Buffer.from('opus'), 'audio/webm;codecs=opus'), 'Call Ada at five.');
+  assert.equal(heard.at(-1)!.file, 'voice.webm');
+  await assert.rejects(transcribe(store, Buffer.from('x'), 'audio/flac'), /cannot be turned into text/);
+
+  await assert.rejects(saveVoice(store, { model: 'nope' }), /404: The model nope does not exist/);
+  assert.equal(voiceView(store)!.model, 'gpt-4o-mini-transcribe', 'a setting that fails is not kept');
+  await saveVoice(store, { url: `${url}/`, model: 'whisper' });
+  assert.equal(heard.at(-1)!.auth, undefined, 'the key stays with the address it was given for');
+  assert.deepEqual(voiceView(store), { url: `${url}/`, model: 'whisper', key: false });
+  await close();
+  service.close();
 });

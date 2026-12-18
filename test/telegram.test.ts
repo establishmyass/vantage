@@ -26,13 +26,14 @@ async function fakeTelegram() {
     for await (const chunk of request) chunks.push(chunk);
     const raw = Buffer.concat(chunks);
     if (request.url === `/file/bot${TOKEN}/photos/p.png`) return void response.end(PICTURE);
+    if (request.url === `/file/bot${TOKEN}/voice/v.ogg`) return void response.end('OggS');
     const method = request.url!.replace(`/bot${TOKEN}/`, '');
     const ok = (result: unknown) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result }));
     if (method === request.url) return void response.writeHead(401).end(JSON.stringify({ ok: false, description: 'Unauthorized' }));
     const body = method === 'sendDocument' ? { multipart: raw.toString('latin1') } : JSON.parse(raw.toString() || '{}');
     if (method !== 'getUpdates') calls.push({ method, body });
     if (method === 'getMe') return ok({ username: 'vantage_test_bot' });
-    if (method === 'getFile') return ok({ file_path: 'photos/p.png' });
+    if (method === 'getFile') return ok({ file_path: body.file_id === 'voice' ? 'voice/v.ogg' : 'photos/p.png' });
     if (method === 'sendMessage') return ok({ message_id: ++messageId, chat: { id: body.chat_id, type: 'private' } });
     if (method === 'getUpdates') {
       for (let tries = 0; tries < 10 && !inbox.length; tries++) await new Promise((resolve) => setTimeout(resolve, 30));
@@ -63,6 +64,7 @@ test('the bot answers in Telegram, but only to the account that paired, with car
     { calls: [{ name: 'shell', input: { command: 'echo quarterly numbers > report.txt' } }] },
     { text: '## Report\n\n**Done.** It is in [report.txt](/api/files/report.txt) & <ready>.' },
     { text: 'A tiny picture.' },
+    { text: 'Nothing today.' },
   ]);
   const store = openStore(dataDir);
   const notifier = new Notifier(store, 'https://vantage.example', tg.api);
@@ -122,6 +124,18 @@ test('the bot answers in Telegram, but only to the account that paired, with car
   assert.equal(notifier.alert({ kind: 'waiting', title: 'A question', text: 'q', sessionId: 'other' }), 'sent');
   await until(() => sent(OWNER).some((call) => /Something went wrong\n\nIt broke/.test(call.body.text)), 'the alert');
   assert.ok(!sent(OWNER).some((call) => /A question/.test(call.body.text)), 'questions come as cards, not as alerts');
+
+  tg.say(OWNER, { voice: { file_id: 'voice', mime_type: 'audio/ogg' } });
+  await until(() => sent(OWNER).some((call) => /Speech to text is not set up/.test(call.body.text)), 'the advice to set up voice');
+  const speech = createServer((request, response) => {
+    request.resume().on('end', () => response.writeHead(200, { 'content-type': 'application/json' }).end('{"text":"What is on my calendar?"}'));
+  }).listen(0, '127.0.0.1');
+  await new Promise((resolve) => speech.once('listening', resolve));
+  store.setSecret('voice', JSON.stringify({ url: `http://127.0.0.1:${(speech.address() as AddressInfo).port}/v1`, key: '', model: 'whisper' }));
+  tg.say(OWNER, { voice: { file_id: 'voice', mime_type: 'audio/ogg' } });
+  await until(() => sent(OWNER).some((call) => call.body.text === 'Nothing today.'), 'the reply to the voice note');
+  assert.ok(store.messages(chat.id).some(({ message }) => message.role === 'user' && message.content.some((block) => block.type === 'text' && block.text === 'What is on my calendar?')));
+  speech.close();
 
   tg.say(OWNER, { text: '/new' });
   await until(() => store.setting('telegram_session') !== chat.id, 'a new chat');

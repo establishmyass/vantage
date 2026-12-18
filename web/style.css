@@ -383,3 +383,8 @@ section > .channel + .channel { margin-top: 10px; }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before { animation: none !important; transition: none !important; } }
 .channel h4 { font-size: 13px; font-weight: 600; margin-top: 12px; }
+
+/* Recording: the microphone turns red and breathes, so it is plain the app is listening. */
+.icon-button.recording { color: #fff; background: #d92d2d; animation: listening 1.4s ease-in-out infinite; }
+@keyframes listening { 50% { box-shadow: 0 0 0 6px rgb(217 45 45 / 25%); } }
+@media (prefers-reduced-motion: reduce) { .icon-button.recording { animation: none; } }

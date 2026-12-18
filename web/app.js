@@ -148,6 +148,7 @@ function setTheme(theme) {
 
 async function start() {
   state = await api('GET', '/state');
+  renderVoice();
   $('login').hidden = true;
   $('app').hidden = false;
   api('PUT', '/settings', { timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }).catch(() => {});
@@ -672,6 +673,51 @@ async function upload(sessionId, file) {
   return result.path;
 }
 
+// Voice: speak instead of typing. The words land in the box, to read over before sending.
+let recorder;
+const renderVoice = () => { $('record').hidden = !state.settings.voice || !window.MediaRecorder; };
+$('record').onclick = () => act(async () => {
+  if (recorder) return recorder.stop();
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => {
+    throw new Error('Vantage cannot use the microphone. Allow it in the browser’s settings for this site.');
+  });
+  const chunks = [];
+  const started = Date.now();
+  const placeholder = input.placeholder;
+  recorder = new MediaRecorder(stream);
+  recorder.ondataavailable = (event) => chunks.push(event.data);
+  const tick = setInterval(() => {
+    const seconds = Math.floor((Date.now() - started) / 1000);
+    input.placeholder = `Listening, ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}. Tap the microphone to stop.`;
+    if (seconds >= 300) recorder?.stop();
+  }, 250);
+  $('record').classList.add('recording');
+  $('record').setAttribute('aria-label', 'Stop and turn into text');
+  recorder.onstop = () => act(async () => {
+    clearInterval(tick);
+    for (const track of stream.getTracks()) track.stop();
+    const type = recorder.mimeType.split(';')[0] || 'audio/webm';
+    recorder = undefined;
+    $('record').classList.remove('recording');
+    $('record').setAttribute('aria-label', 'Speak');
+    $('record').disabled = true;
+    input.placeholder = 'Turning it into text…';
+    try {
+      const response = await fetch('/api/transcribe', { method: 'POST', headers: { 'content-type': type }, body: new Blob(chunks, { type }) });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error ?? `The server answered ${response.status}.`);
+      if (!result.text) throw new Error('No words came through. Try again closer to the microphone.');
+      input.value = [input.value.trim(), result.text].filter(Boolean).join(' ');
+      fit();
+      input.focus();
+    } finally {
+      input.placeholder = placeholder;
+      $('record').disabled = false;
+    }
+  });
+  recorder.start();
+});
+
 function fit() {
   input.style.height = 'auto';
   input.style.height = `${input.scrollHeight}px`;
@@ -854,6 +900,7 @@ $('settings').onclick = (event) => { if (event.target === $('settings')) $('sett
 
 async function refreshState() {
   state = await api('GET', '/state');
+  renderVoice();
   await loadModels();
   if (!current) showWelcome();
 }
@@ -1296,6 +1343,25 @@ async function toolsPane() {
       },
       brave ? [['Remove key', async () => { await api('PUT', '/tools/search', { off: true }); reopen(); }]] : []));
 
+  const voice = tools.voice;
+  const speech = block('voice', 'Voice', voice ? voice.model : 'Off', !!voice,
+    el('p', { textContent: 'Speak instead of typing, in the app and with voice notes in Telegram. Any service with OpenAI’s speech-to-text API works: OpenAI with gpt-4o-mini-transcribe, Groq at https://api.groq.com/openai/v1 with whisper-large-v3-turbo, or a Whisper server of your own.' }),
+    form('voice', [
+      input('url', 'Address', { type: 'url', required: true, value: voice?.url ?? 'https://api.openai.com/v1' }),
+      input('key', 'API key', { type: 'password', placeholder: voice?.key ? saved : 'Not needed for a server of your own' }),
+      input('model', 'Model', { required: true, value: voice?.model ?? 'gpt-4o-mini-transcribe' }),
+    ], voice ? 'Save' : 'Turn on', async (values) => {
+      await api('PUT', '/tools/voice', values);
+      state.settings.voice = true;
+      renderVoice();
+      reopen('voice', 'It works. The microphone is next to the message box.');
+    }, voice ? [['Turn off', async () => {
+      await api('PUT', '/tools/voice', { off: true });
+      state.settings.voice = false;
+      renderVoice();
+      reopen();
+    }]] : []));
+
   const mail = tools.email;
   const email = block('email', 'Email', mail ? mail.address : 'Off', !!mail,
     el('p', { textContent: 'One mailbox the bot reads, searches, sorts and answers from. Sending, moving and marking mail asks you first, unless the chat has full access. Many providers want an app password here.' }),
@@ -1388,7 +1454,7 @@ async function toolsPane() {
 
   return [
     el('p', { textContent: 'What the bot works with beyond the chat. Each tool that changes something outside Vantage asks first, unless the chat has full access.' }),
-    el('section', {}, search, email, secrets),
+    el('section', {}, search, speech, email, secrets),
     el('section', {}, el('h3', { textContent: 'Add-ons' }), ...addons, connectors),
     el('section', {}, el('h3', { textContent: 'Skills' }),
       el('p', { textContent: 'Steps the bot follows for a kind of task. Some come with Vantage. The bot writes its own as it learns, and you can ask it to.' }),
