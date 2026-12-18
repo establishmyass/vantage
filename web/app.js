@@ -1152,6 +1152,9 @@ const CHANNELS = {
   slack: ['Slack', 'Chat with the bot from Slack, answer its questions with a tap, and get alerts there. Make a Slack app as the README shows, then paste its two tokens.', [
     ['appToken', 'App-level token', 'xapp-…', 'password'], ['botToken', 'Bot token', 'xoxb-…', 'password'],
   ]],
+  discord: ['Discord', 'Chat with the bot from Discord, answer its questions with a tap, and get alerts there. Make a Discord bot as the README shows, then paste its token.', [
+    ['token', 'Bot token', '', 'password'],
+  ]],
 };
 /** Never sent back from the server: left empty, the saved one stays. */
 const SECRET_FIELDS = new Set(['password', 'url', 'token', 'appToken', 'botToken']);
@@ -1165,6 +1168,10 @@ const PAIRING = {
     ? el('p', { className: 'soft', textContent: `Paired. Write to @${bot.bot} in ${bot.team}.` })
     : el('p', {}, `Now open a direct message with @${bot.bot} in ${bot.team} and send it this code: `, el('code', { textContent: bot.pairing }),
       '. Only the account that does this can use the bot.'),
+  discord: (bot) => bot.paired
+    ? el('p', { className: 'soft', textContent: `Paired. Write to @${bot.bot} in Discord.` })
+    : el('p', {}, 'Now ', el('a', { href: `https://discord.com/oauth2/authorize?client_id=${bot.app}&scope=bot`, target: '_blank', rel: 'noopener', textContent: 'add the bot to a server of yours' }),
+      `, then send @${bot.bot} this code in a direct message: `, el('code', { textContent: bot.pairing }), '. Only the account that does this can use the bot.'),
 };
 const OPTIONAL_FIELDS = new Set(['user', 'password']);
 /** What to say under a channel once the pane has been drawn again after a change. */

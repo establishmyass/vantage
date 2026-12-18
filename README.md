@@ -10,10 +10,10 @@ A personal AI agent that runs around the clock on your own server. You talk to i
 - **Routines.** Standing work that starts on a schedule, when a web page changes, when mail arrives, or when another service calls its address. Quiet checks cost no model call.
 - **A browser you can watch.** One Chromium that keeps its logins. Watch the bot work, take over for a sign-in, a code or a CAPTCHA, and hand it back.
 - **Your apps.** Linear, Notion, Sentry, Vercel, Supabase or any MCP server, with a Sign in button for apps that ask. Web search and reading, one mailbox, GitHub, Stripe, and stock trading through Alpaca (play money until you switch).
-- **From anywhere.** The web app installs on a phone. Telegram and Slack work like the app, with buttons for every question. Speak instead of typing.
+- **From anywhere.** The web app installs on a phone. Telegram, Slack and Discord work like the app, with buttons for every question. Speak instead of typing.
 - **Files and secrets.** Attach files and pictures, and download what the bot makes. It uses passwords and keys without seeing them.
 - **Skills.** Four ship with it, and the bot saves its own as it learns.
-- **It tells you.** By Telegram, Slack, email, webhook or text message, when it waits for your answer, hits an error or gets stuck, and when a routine finds something.
+- **It tells you.** By Telegram, Slack, Discord, email, webhook or text message, when it waits for your answer, hits an error or gets stuck, and when a routine finds something.
 - **Dark or light.** Blue-black or red on white, following your device unless you pick one.
 
 How it works: [ARCHITECTURE.md](ARCHITECTURE.md). What has been tested and what has not: [PROGRESS.md](PROGRESS.md).
@@ -85,6 +85,11 @@ Under Settings, Alerts. Each channel has a button to send a test.
       is_enabled: true
     socket_mode_enabled: true
   ```
+- **Discord** works the same way, in a direct message to a bot of your own:
+  1. At [discord.com/developers/applications](https://discord.com/developers/applications), press New Application.
+  2. Under Bot, turn on Message Content Intent. Leave the other two privileged intents off. Press Reset Token and copy the token.
+  3. Paste it in Vantage, then open the link Vantage shows to add the bot to a server of yours. One with only you in it will do: Discord lets you write to a bot only when you share a server.
+  4. Send the bot the code Vantage shows, in a direct message.
 
 An alert says what happened and links to the chat. Questions and approvals can include the command in question, so pick channels you trust with that.
 
@@ -155,7 +160,7 @@ Under Settings, Tools.
   - **Payments**: [Stripe's MCP server](https://docs.stripe.com/mcp), with a restricted key.
   - **GitHub**: [GitHub's MCP server](https://github.com/github/github-mcp-server), with a personal access token.
 - **Secrets**: passwords and keys the bot can use but never sees. When it needs one, it puts a masked field in the chat. It writes `{{secret:NAME}}` in a tool's input, the value goes in only as the tool runs, and it is masked again in what comes back. Add-on settings can name secrets the same way.
-- **Voice**: any speech-to-text service with OpenAI's API, such as OpenAI, Groq or a Whisper server of your own. Then a microphone shows next to the message box, and voice notes work in Telegram, and audio clips in Slack.
+- **Voice**: any speech-to-text service with OpenAI's API, such as OpenAI, Groq or a Whisper server of your own. Then a microphone shows next to the message box, and voice notes work in Telegram and Discord, and audio clips in Slack.
 - **Skills** in the [Agent Skills](https://agentskills.io/specification) format: a folder with a `SKILL.md`. Four come with Vantage. The bot saves its own in `/data/skills` when it works out a better way, and loads one before a task it fits.
 
 ## Routines

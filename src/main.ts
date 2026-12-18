@@ -11,6 +11,7 @@ import { control } from './plugins/control.ts';
 import { delegate } from './plugins/delegate.ts';
 import { McpPlugin } from './plugins/mcp.ts';
 import { Notifier, notifyTool } from './notify.ts';
+import { discord } from './discord.ts';
 import { slack } from './slack.ts';
 import { telegram } from './telegram.ts';
 import { memory } from './plugins/memory.ts';
@@ -50,7 +51,7 @@ const mcp = new McpPlugin(config.origin);
 
 const notifier = new Notifier(store, config.origin);
 const services = { dataDir: config.dataDir, store, models, agent, permissions, tasks, secrets };
-for (const plugin of [control, memory, routines, shell, web, email, skills, secretTools, browserTools(browser), notifyTool(notifier), telegram(notifier, config.origin), slack(notifier, config.origin), delegate(plugins), mcp]) await plugins.load(plugin, services, true);
+for (const plugin of [control, memory, routines, shell, web, email, skills, secretTools, browserTools(browser), notifyTool(notifier), telegram(notifier, config.origin), slack(notifier, config.origin), discord(notifier, config.origin), delegate(plugins), mcp]) await plugins.load(plugin, services, true);
 // Plugins baked into an image built on top of this one, then the user's own.
 await plugins.loadInstalled(join(import.meta.dirname, '../extensions'), services);
 await plugins.loadInstalled(join(config.dataDir, 'plugins'), services);

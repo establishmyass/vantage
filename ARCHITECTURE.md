@@ -54,6 +54,7 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/surface.ts` | What every chat app shares: one chat and `/new`, typing, replies and files, cards with buttons, pairing, alerts. |
 | `src/telegram.ts` | Telegram's side of that, over its Bot API and long polling. |
 | `src/slack.ts` | Slack's side of that, over Socket Mode and the Web API. |
+| `src/discord.ts` | Discord's side of that, over the Gateway and REST. |
 | `src/voice.ts` | Speech to text through any service with OpenAI's transcription API. |
 | `src/files.ts` | Uploads into the workspace and downloads from it, as the agent's user. |
 | `src/secrets.ts` | Passwords and keys the bot uses by name, filled in as a tool runs and masked in what comes back. |
@@ -170,7 +171,7 @@ The built-in plugins, beyond the loop's own tools:
 | `routines` | `routine_create`, `routine_list`, `routine_update`, `routine_delete` | No. A routine only puts a prompt in the chat it belongs to, and each run asks like any other |
 | `secrets` | `secret_request`, `secret_list` | No. A request shows a masked field, and the bot learns only that it was saved |
 | `computer` | `browser_handoff` | No. It gives the browser to the user and waits |
-| `telegram`, `slack` | None. They carry a chat to the app and back | |
+| `telegram`, `slack`, `discord` | None. They carry a chat to the app and back | |
 
 **Routines.** A routine is a prompt and what starts it: a time, a changed page, new mail, or a call to `/hooks/<id>`. Vantage checks pages and the inbox itself, so a quiet check costs no model call. What a page, mail or caller sent enters the chat as context next to the prompt, never as the user's words, so the reviewer does not take it for the user's wish. A webhook's key is a bearer token, `?key=`, or a GitHub signature of the body, compared in constant time. The model never sees it.
 
@@ -216,7 +217,9 @@ The agent does have open internet access and can use whatever you put in its wor
 - **The browser's DevTools port is open to the bot's shell.** It listens on the loopback address, which the shell shares. A command could drive the browser without the add-on, and without the guard that pauses it while the user holds the browser. In Ask before you go, that command still asks first.
 - **On a phone the browser shows at desktop width.** It scrolls sideways.
 - **Apps without Dynamic Client Registration cannot sign in yet**, Asana and Atlassian among them. A token in the Authorization header still works for apps that take one.
-- **Telegram shows tables as aligned text.** Its HTML has none, so they come as a block in a fixed-width font. Wide letters, such as Chinese, push their row out of line.
+- **Telegram and Discord show tables as aligned text.** Neither has tables, so they come as a block in a fixed-width font. Wide letters, such as Chinese, push their row out of line.
+- **Discord bots take direct messages only from people who share a server with them.** So the user adds the bot to a server of their own first.
+- **Long replies are cut into pieces** of 4,000 characters in Telegram, 12,000 in Slack and 2,000 in Discord. A code block or table cut in two loses its formatting.
 - **Slack shows no typing.** Its typing status works only in the threads of AI apps.
 - **A Slack connection that dies without closing** is noticed at the next hourly reconnect. Slack's own refreshes come every few hours, and Node's WebSocket client, like a browser's, cannot send pings.
 - **No speech out.** Replies are text, in the app and in Telegram.

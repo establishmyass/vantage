@@ -9,6 +9,7 @@ import type { Agents } from './agents.ts';
 import type { Browser, Input } from './browser.ts';
 import { MAX_AUDIO, saveVoice, transcribe, voiceSetup, voiceView } from './voice.ts';
 import type { Config } from './config.ts';
+import { discordSetup } from './discord.ts';
 import { fileSize, MAX_PICTURE, MAX_UPLOAD, pictureType, readWorkspaceFile, saveUpload, streamWorkspaceFile, workspacePath } from './files.ts';
 import { errorText, log } from './log.ts';
 import { MODES, SAVED, type Permissions } from './permissions.ts';
@@ -372,6 +373,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       if (body.off !== true) {
         const chat = channel === 'telegram' ? telegramSetup(notifier.telegramApi, kept('token', saved.telegram), saved.telegram)
           : channel === 'slack' ? slackSetup(notifier.slackApi, kept('appToken', saved.slack), kept('botToken', saved.slack), saved.slack)
+          : channel === 'discord' ? discordSetup(notifier.discordApi, kept('token', saved.discord), saved.discord)
           : undefined;
         setup = chat ? await chat.catch((error) => { throw new HttpError(400, errorText(error)); }) : alertConfig(channel, body, saved[channel]);
       }
