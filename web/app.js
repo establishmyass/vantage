@@ -36,6 +36,8 @@ async function api(method, path, body) {
   return result;
 }
 
+const fileUrl = (path) => `/api/files/${path.split('/').map(encodeURIComponent).join('/')}`;
+
 // Model output is untrusted: it may quote a hostile web page.
 const CLEAN = { FORBID_TAGS: ['img', 'picture', 'video', 'audio', 'source', 'svg', 'math', 'style', 'form', 'input', 'button', 'textarea', 'select'], FORBID_ATTR: ['style', 'class', 'id'] };
 DOMPurify.addHook('afterSanitizeAttributes', (node) => {
@@ -256,6 +258,12 @@ function addMessage({ message }) {
   for (const block of message.content) {
     if (block.type === 'text') {
       transcript.append(message.role === 'user' ? el('div', { className: 'user', textContent: block.text }) : prose(block.text));
+    } else if (block.type === 'image') {
+      transcript.append(el('a', { className: 'picture', href: fileUrl(block.path), target: '_blank' }, el('img', { src: fileUrl(block.path), alt: block.path.split('/').at(-1) })));
+    } else if (block.type === 'context' && block.label === 'Attached') {
+      const paths = [...block.text.matchAll(/^- (.+) \((\S+) bytes\)$/gm)];
+      transcript.append(el('ul', { className: 'files' }, ...paths.map(([, path, bytes]) =>
+        el('li', {}, el('a', { href: fileUrl(path), textContent: path.split('/').at(-1) }), el('span', { textContent: size(Number(bytes.replaceAll(',', ''))) })))));
     } else if (block.type === 'context' && !block.text.startsWith('Sent at ')) {
       transcript.append(step(block.label ?? (block.memoryIds ? 'Remembered' : 'Summary'), block.label ? gist({ text: block.text }) : '', block.text));
     } else if (block.type === 'tool_call') {
@@ -587,7 +595,51 @@ $('model').onchange = () => {
 // Composer
 
 const input = $('input');
-const updateSend = () => { $('send').disabled = !input.value.trim() || !canChat() || !$('model').value; };
+/** Files picked for the next message. They upload when it is sent, since a new chat has nowhere to put them before. */
+let attachments = [];
+const updateSend = () => { $('send').disabled = (!input.value.trim() && !attachments.length) || !canChat() || !$('model').value; };
+
+const size = (bytes) => (bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e3))} KB` : `${(bytes / 1e6).toFixed(1)} MB`);
+function renderAttachments() {
+  $('attachments').hidden = !attachments.length;
+  $('attachments').replaceChildren(...attachments.map((file) => el('li', {}, el('span', { textContent: `${file.name} · ${size(file.size)}` }),
+    el('button', { type: 'button', className: 'icon-button', 'aria-label': `Remove ${file.name}`, onclick: () => {
+      attachments = attachments.filter((other) => other !== file);
+      renderAttachments();
+    } }, icon('close')))));
+  updateSend();
+}
+function attach(files) {
+  attachments = [...attachments, ...files].slice(0, 20);
+  renderAttachments();
+  input.focus();
+}
+$('attach').onclick = () => $('files').click();
+$('files').onchange = () => {
+  attach([...$('files').files]);
+  $('files').value = '';
+};
+input.onpaste = (event) => {
+  const files = [...event.clipboardData.files];
+  if (!files.length) return;
+  event.preventDefault();
+  attach(files);
+};
+$('composer').ondragover = (event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); };
+$('composer').ondrop = (event) => {
+  if (!event.dataTransfer.files.length) return;
+  event.preventDefault();
+  attach([...event.dataTransfer.files]);
+};
+
+async function upload(sessionId, file) {
+  const response = await fetch(`/api/sessions/${sessionId}/files`, {
+    method: 'POST', body: file, headers: { 'content-type': 'application/octet-stream', 'x-file-name': encodeURIComponent(file.name) },
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(`${file.name}: ${result.error ?? `the server answered ${response.status}.`}`);
+  return result.path;
+}
 
 function fit() {
   input.style.height = 'auto';
@@ -605,18 +657,25 @@ input.onkeydown = (event) => {
 $('composer').onsubmit = async (event) => {
   event.preventDefault();
   const text = input.value.trim();
-  if (!text || $('send').disabled) return;
+  const sending = attachments;
+  if ((!text && !sending.length) || $('send').disabled) return;
   input.value = '';
+  attachments = [];
+  renderAttachments();
   fit();
   const sent = await act(async () => {
     let id = current;
     if (!id) id = (await api('POST', '/sessions', { ...pickedModel(), mode: nextMode })).id;
-    await api('POST', `/sessions/${id}/messages`, { text });
+    const files = [];
+    for (const file of sending) files.push(await upload(id, file));
+    await api('POST', `/sessions/${id}/messages`, { text, ...(files.length && { files }) });
     if (id !== current) location.hash = `#/c/${id}`;
     return true;
   });
   if (!sent && !input.value) {
     input.value = text;
+    attachments = sending;
+    renderAttachments();
     fit();
   }
 };

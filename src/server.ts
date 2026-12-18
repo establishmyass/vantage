@@ -7,6 +7,7 @@ import { addAddon, addonsView, removeAddon } from './addons.ts';
 import type { Agent } from './agent.ts';
 import type { Agents } from './agents.ts';
 import type { Config } from './config.ts';
+import { fileSize, MAX_PICTURE, MAX_UPLOAD, pictureType, readWorkspaceFile, saveUpload, streamWorkspaceFile, workspacePath } from './files.ts';
 import { errorText, log } from './log.ts';
 import { MODES, type Permissions } from './permissions.ts';
 import { PERSONAS, persona } from './persona.ts';
@@ -254,9 +255,19 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       tasks.events.emit('changed');
       agent.events.emit('sessions');
     }],
-    ['POST', /^\/api\/sessions\/([\w-]+)\/messages$/, ({ params: [id], body }) => {
+    ['POST', /^\/api\/sessions\/([\w-]+)\/messages$/, async ({ params: [id], body }) => {
       requireSession(id!);
-      agent.send(id!, text(body, 'text'));
+      const paths = Array.isArray(body.files) ? body.files.map((path) => workspacePath(String(path))) : [];
+      if (!paths.length) return agent.send(id!, text(body, 'text'));
+      const files = await Promise.all(paths.slice(0, 20).map(async (path) => {
+        const size = await fileSize(config.dataDir, path);
+        if (size === undefined) throw new HttpError(400, `${path} is not in the workspace any more.`);
+        const mediaType = pictureType(path);
+        const image = mediaType && size <= MAX_PICTURE
+          ? { type: 'image' as const, mediaType, path, data: (await readWorkspaceFile(config.dataDir, path)).toString('base64') } : undefined;
+        return { path, size, image };
+      }));
+      agent.send(id!, typeof body.text === 'string' ? body.text.trim() : '', files);
     }],
     ['POST', /^\/api\/sessions\/([\w-]+)\/retry$/, ({ params: [id] }) => {
       requireSession(id!);
@@ -510,6 +521,29 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
 
     if (!url.pathname.startsWith('/api/')) throw new HttpError(404, 'Not found.');
     if (!signedIn(request)) throw new HttpError(401, 'Sign in first.');
+    const upload = request.method === 'POST' && /^\/api\/sessions\/([\w-]+)\/files$/.exec(url.pathname);
+    if (upload) {
+      // Raw bytes, which a cross-site form cannot send without the browser asking us first.
+      if (request.headers['content-type'] !== 'application/octet-stream') throw new HttpError(415, 'Expected the file itself.');
+      requireSession(upload[1]!);
+      const name = decodeURIComponent(String(request.headers['x-file-name'] ?? 'file'));
+      const path = await saveUpload(config.dataDir, name, await readBody(request, MAX_UPLOAD));
+      return json(200, { path });
+    }
+    const download = request.method === 'GET' && /^\/api\/files\/(.+)$/.exec(url.pathname);
+    if (download) {
+      const path = workspacePath(decodeURIComponent(download[1]!));
+      const size = await fileSize(config.dataDir, path);
+      if (size === undefined) throw new HttpError(404, 'There is no such file in the workspace.');
+      const picture = pictureType(path);
+      const name = encodeURIComponent(path.split('/').at(-1)!);
+      // Only pictures show in the page. Anything else downloads, so a file the bot made can never run as this site.
+      response.writeHead(200, {
+        ...HEADERS, 'content-type': picture ?? 'application/octet-stream', 'content-length': String(size), 'cache-control': 'private, no-cache',
+        'content-disposition': `${picture ? 'inline' : 'attachment'}; filename*=UTF-8''${name}`, 'content-security-policy': "default-src 'none'; sandbox",
+      });
+      return void streamWorkspaceFile(config.dataDir, path).pipe(response);
+    }
     if (request.method === 'GET' && url.pathname === '/api/events') {
       const sessionId = url.searchParams.get('session');
       return stream(request, response, sessionId && store.session(sessionId) ? sessionId : null);

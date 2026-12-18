@@ -149,7 +149,7 @@ export async function kernel({ tools = [], plugins = [], store = openStore(), da
 /** A chat's messages as short lines, without the parts Vantage adds. */
 export const texts = (store: Store, sessionId: string): string[] => store.messages(sessionId).map(({ message }) =>
   message.role === 'notice' ? `${message.kind}!` : message.content.filter((block) => block.type !== 'context').map((block) =>
-    block.type === 'text' ? `${message.role}: ${block.text}` : block.type === 'tool_call' ? `call ${block.name}` : `result ${block.text}`).join(' | '));
+    block.type === 'text' ? `${message.role}: ${block.text}` : block.type === 'tool_call' ? `call ${block.name}` : block.type === 'image' ? `picture ${block.path}` : `result ${block.text}`).join(' | '));
 
 export const echo = (log: string[] = []): Tool => ({
   name: 'echo',

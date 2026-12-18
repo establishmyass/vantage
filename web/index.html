@@ -65,8 +65,11 @@
         <p id="status" class="status" role="status" hidden></p>
         <p id="offline" class="status" role="status" hidden>Reconnecting…</p>
         <div class="field">
+          <ul id="attachments" class="attachments" aria-label="Files to send" hidden></ul>
           <textarea id="input" rows="1" placeholder="Message" aria-label="Message" enterkeyhint="send"></textarea>
           <div class="tools">
+            <button id="attach" type="button" class="icon-button" aria-label="Attach files"><svg aria-hidden="true"><use href="#i-attach"/></svg></button>
+            <input id="files" type="file" multiple hidden>
             <select id="mode" aria-label="Permissions"></select>
             <select id="model" aria-label="Model"></select>
             <span class="grow"></span>
@@ -97,6 +100,7 @@
     <symbol id="i-stop" viewBox="0 0 24 24"><rect x="8" y="8" width="8" height="8" rx="1.500" fill="currentColor"/></symbol>
     <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-attach" viewBox="0 0 24 24"><path d="M19 11.500l-6.800 6.800a4.500 4.500 0 0 1-6.400-6.400l7.400-7.400a3 3 0 0 1 4.200 4.200l-7.300 7.300a1.500 1.500 0 0 1-2.100-2.100L15 7"/></symbol>
   </svg>
 </body>
 </html>

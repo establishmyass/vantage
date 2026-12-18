@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
 import { createServer, type RequestListener } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -10,7 +10,9 @@ import { checkAccount, email } from '../src/plugins/email.ts';
 import { parseMcpConfig } from '../src/plugins/mcp.ts';
 import { deleteSkill, listSkills, loadSkills, parseSkill, skills } from '../src/plugins/skills.ts';
 import { fetchPage, parseBing, web } from '../src/plugins/web.ts';
-import { kernel, tempDir } from './support.ts';
+import { fileSize, pictureType, readWorkspaceFile, saveUpload, workspacePath } from '../src/files.ts';
+import { launch, prepareFolders, run, USERS } from '../src/sandbox.ts';
+import { fakeModel, kernel, tempDir, texts } from './support.ts';
 
 const call = (name: string, input: Record<string, unknown>) => ({ type: 'tool_call' as const, id: 'c1', name, input });
 const context = (sessionId = 's') => ({ sessionId, signal: new AbortController().signal });
@@ -188,4 +190,42 @@ test('email says what to do when no mailbox is set up, and a wrong server fails 
   const port = Number(new URL(closed.base).port);
   closed.close();
   await assert.rejects(checkAccount({ address: 'a@b.c', user: 'a@b.c', password: 'x', imapHost: '127.0.0.1', imapPort: port, smtpHost: '127.0.0.1', smtpPort: port }), /^Error: IMAP: /);
+});
+
+test('uploads land in the workspace as the agent’s files, never overwrite, and cannot climb out', async () => {
+  const dir = tempDir();
+  chmodSync(dir, 0o755);
+  prepareFolders(dir);
+  const day = new Date('2026-12-18T10:00:00Z');
+  const first = await saveUpload(dir, 'Q3 report.pdf', Buffer.from('%PDF one'), day);
+  const second = await saveUpload(dir, 'Q3 report.pdf', Buffer.from('%PDF two'), day);
+  const odd = await saveUpload(dir, '../../etc/passwd', Buffer.from('x'), day);
+  assert.deepEqual([first, second], ['uploads/2026-12-18/Q3 report.pdf', 'uploads/2026-12-18/Q3 report-1.pdf']);
+  assert.equal(odd, 'uploads/2026-12-18/_.._etc_passwd');
+  assert.equal((await readWorkspaceFile(dir, second)).toString(), '%PDF two');
+  assert.equal(await fileSize(dir, first), 8);
+  assert.equal(await fileSize(dir, 'uploads/missing.png'), undefined);
+  const owner = await run(launch(dir, 'agent', ['stat', '-c', '%u', first]), { signal: AbortSignal.timeout(5000) });
+  assert.equal(owner.output, String(USERS.agent), 'the agent owns what the user sends it');
+  for (const bad of ['../private/vault', 'uploads/../../x', '', 'a//b', './a']) assert.throws(() => workspacePath(bad), /not a file in the workspace/);
+  await assert.rejects(readWorkspaceFile(dir, 'nothing.txt'));
+  assert.equal(pictureType('uploads/Shot.PNG'), 'image/png');
+  assert.equal(pictureType('notes.svg'), undefined, 'a drawing that can carry script is not shown as a picture');
+});
+
+test('a picture goes to each kind of model as a picture, and to an agent as its path', async () => {
+  const picture = { type: 'image' as const, mediaType: 'image/png', data: 'iVBORw0KGgo=', path: 'uploads/2026-12-18/shot.png' };
+  for (const protocol of ['anthropic', 'responses', 'chat'] as const) {
+    const model = await fakeModel(protocol, [{ text: 'A cat.' }]);
+    const { store, agent, connect, close } = await kernel({});
+    const chat = store.createSession(connect(model, protocol).id, 'test-model');
+    agent.send(chat.id, 'What is on this?', [{ path: picture.path, size: 9, image: picture }]);
+    await agent.idle(chat.id);
+    const sent = JSON.stringify(model.requests[0]);
+    assert.ok(sent.includes('data:image/png;base64,iVBORw0KGgo=') || sent.includes('"media_type":"image/png","data":"iVBORw0KGgo="'), `${protocol} gets the picture`);
+    assert.match(sent, /The user attached a file, saved in the workspace:\\n- uploads\/2026-12-18\/shot.png \(9 bytes\)/);
+    assert.deepEqual(texts(store, chat.id), ['user: What is on this?', '', 'picture uploads/2026-12-18/shot.png', 'assistant: A cat.']);
+    model.close();
+    await close();
+  }
 });

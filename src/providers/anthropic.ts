@@ -18,9 +18,9 @@ function toParam(message: ModelMessage, connectionId: string): Anthropic.Beta.Me
     return {
       role: 'user',
       content: message.content.map((block): BetaParam =>
-        block.type === 'tool_result'
-          ? { type: 'tool_result', tool_use_id: safeId(block.callId), content: block.text, is_error: block.isError }
-          : { type: 'text', text: block.text }),
+        block.type === 'tool_result' ? { type: 'tool_result', tool_use_id: safeId(block.callId), content: block.text, is_error: block.isError }
+        : block.type === 'image' ? { type: 'image', source: { type: 'base64', media_type: block.mediaType as 'image/png', data: block.data } }
+        : { type: 'text', text: block.text }),
     };
   }
   const content = message.native.connectionId === connectionId

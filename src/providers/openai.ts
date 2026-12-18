@@ -50,8 +50,10 @@ function toItems(message: ModelMessage, connectionId: string): Item[] {
   }
   const results = message.content.flatMap((block): Item[] =>
     block.type === 'tool_result' ? [{ type: 'function_call_output', call_id: block.callId, output: block.text }] : []);
-  const text = message.content.flatMap((block) =>
-    block.type === 'tool_result' ? [] : [{ type: 'input_text' as const, text: block.text }]);
+  const text = message.content.flatMap((block): OpenAI.Responses.ResponseInputContent[] =>
+    block.type === 'tool_result' ? []
+    : block.type === 'image' ? [{ type: 'input_image', image_url: `data:${block.mediaType};base64,${block.data}`, detail: 'auto' }]
+    : [{ type: 'input_text', text: block.text }]);
   return text.length ? [...results, { role: 'user', content: text }] : results;
 }
 
@@ -137,8 +139,14 @@ function toChat(message: ModelMessage, connectionId: string): ChatMessage[] {
   }
   const results = message.content.flatMap((block): ChatMessage[] =>
     block.type === 'tool_result' ? [{ role: 'tool', tool_call_id: block.callId, content: block.text }] : []);
-  const text = message.content.flatMap((block) => (block.type === 'tool_result' ? [] : [block.text])).join('\n\n');
-  return text ? [...results, { role: 'user', content: text }] : results;
+  const parts = message.content.flatMap((block): OpenAI.Chat.ChatCompletionContentPart[] =>
+    block.type === 'tool_result' ? []
+    : block.type === 'image' ? [{ type: 'image_url', image_url: { url: `data:${block.mediaType};base64,${block.data}` } }]
+    : [{ type: 'text', text: block.text }]);
+  // Plain text when there is no picture, since some servers only take a string here.
+  const content = parts.some((part) => part.type === 'image_url') ? parts
+    : parts.map((part) => (part as { text: string }).text).join('\n\n');
+  return content.length ? [...results, { role: 'user', content }] : results;
 }
 
 /** Fields outside OpenAI's own schema that other vendors send, and some require back. */

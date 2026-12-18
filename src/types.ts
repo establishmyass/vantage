@@ -3,6 +3,8 @@
 export type TextBlock = { type: 'text'; text: string };
 /** Added by the kernel or a plugin, not typed by the user. Sent to the model, folded away in the UI under `label`. */
 export type ContextBlock = { type: 'context'; text: string; label?: string; memoryIds?: number[] };
+/** A picture the user attached. `path` is where it lies in the workspace, for agents that read files instead. */
+export type ImageBlock = { type: 'image'; mediaType: string; data: string; path: string };
 /** `error` is set when the model produced arguments that cannot be used; such a call is never run. */
 export type ToolCall = { type: 'tool_call'; id: string; name: string; input: Record<string, unknown>; error?: string };
 export type ToolResult = { type: 'tool_result'; callId: string; text: string; isError: boolean };
@@ -15,7 +17,7 @@ export type Protocol = 'anthropic' | 'responses' | 'chat';
  */
 export type Native = { connectionId: string; content: unknown[] };
 
-export type UserMessage = { role: 'user'; content: (TextBlock | ContextBlock | ToolResult)[] };
+export type UserMessage = { role: 'user'; content: (TextBlock | ContextBlock | ImageBlock | ToolResult)[] };
 export type AssistantMessage = { role: 'assistant'; content: (TextBlock | ToolCall)[]; native: Native };
 /** Shown to the human, never sent to a model. */
 export type Notice = { role: 'notice'; kind: 'error' | 'stopped' | 'refusal' | 'compacted' | 'limit' | 'model'; text: string };

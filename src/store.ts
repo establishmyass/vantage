@@ -1,7 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import type { Vault } from './vault.ts';
-import type { Message, Protocol, Session, StoredMessage, ToolSpec, Usage } from './types.ts';
+import type { ImageBlock, Message, Protocol, Session, StoredMessage, ToolSpec, Usage } from './types.ts';
 
 /** Append-only: to change the schema, add an entry. `PRAGMA user_version` records how many have run. */
 const MIGRATIONS = [
@@ -64,6 +64,7 @@ const MIGRATIONS = [
   ALTER TABLE sessions ADD COLUMN agent_session TEXT;
   ALTER TABLE inbox ADD COLUMN label TEXT;
   `,
+  `ALTER TABLE inbox ADD COLUMN image TEXT;`,
 ];
 
 export type Connection = {
@@ -279,12 +280,14 @@ export class Store {
   // The inbox holds user input until the run reaches a point where it can legally join the history.
 
   /** `label` marks input that came from Vantage itself, such as a scheduled task, and not from the user's keyboard. */
-  enqueue(sessionId: string, text: string, label?: string): void {
-    this.db.prepare('INSERT INTO inbox (session_id, text, label) VALUES (?, ?, ?)').run(sessionId, text, label ?? null);
+  enqueue(sessionId: string, text: string, label?: string, image?: ImageBlock): void {
+    this.db.prepare('INSERT INTO inbox (session_id, text, label, image) VALUES (?, ?, ?, ?)').run(sessionId, text, label ?? null, image ? JSON.stringify(image) : null);
   }
 
-  inbox(sessionId: string): { id: number; text: string; label: string | null }[] {
-    return this.db.prepare('SELECT id, text, label FROM inbox WHERE session_id = ? ORDER BY id').all(sessionId) as { id: number; text: string; label: string | null }[];
+  /** A picture's `text` says what it is, for an agent that can only be handed words in the middle of its turn. */
+  inbox(sessionId: string): { id: number; text: string; label: string | null; image?: ImageBlock }[] {
+    const rows = this.db.prepare('SELECT id, text, label, image FROM inbox WHERE session_id = ? ORDER BY id').all(sessionId) as { id: number; text: string; label: string | null; image: string | null }[];
+    return rows.map(({ image, ...row }) => (image ? { ...row, image: JSON.parse(image) as ImageBlock } : row));
   }
 
   dequeue(id: number): void {
