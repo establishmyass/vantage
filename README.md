@@ -4,6 +4,7 @@ A personal AI agent that runs around the clock on your own server. You talk to i
 
 - **Your models.** Claude, ChatGPT, Grok and Google AI plans, or API keys from Anthropic, OpenAI, xAI, Google, OpenRouter and any compatible server. Pick one, or let it choose for each chat.
 - **One set of permissions.** Ask before you go, Approve for me, or Full access. The same rule covers the main chat and every agent it hands work to. Approve for me follows rules you write in your own words.
+- **Several bots.** Each with its own name, character, instructions, model, permissions, tools and memory. They share what they learn about you, and hand work to each other.
 - **Built for long work.** No step limit and no time limit. It survives outages, restarts and used-up plans, and it notices when it goes in circles.
 - **Plan usage in view.** How much of each 5-hour, daily and weekly limit is used and how much is left, with reset times, as each plan reports them.
 - **Locked down.** Signing in takes the access token and a code from an authenticator app, and guessing gets slower with every miss. The installer turns on a firewall that lets in SSH and the web only.
@@ -141,6 +142,14 @@ curl -X POST https://your.domain/hooks/7 -H "Authorization: Bearer <key>" -d '{"
 ```
 
 The key also works as `?key=`, or as a GitHub webhook secret. What a page, mail or caller sends reaches the chat apart from your prompt, so Approve for me never mistakes it for your wish.
+
+## Bots
+
+Under Settings, Bots. Each bot has its own name, personality, standing instructions, model for new chats, permissions and tools, and keeps its own facts and lessons. What one of them learns about you, all of them know. Pick the bot next to the message box when you start a chat. New chats and Telegram go to the first bot unless you pick another.
+
+A bot hands a task to another with `bot_ask`. The other bot works on it in a chat of its own, which you can open and follow, and its answer wakes the chat that asked. A task passes from bot to bot three times at most, and the chat it lands in never has more freedom than the one that asked.
+
+Deleting a bot moves its chats to the first bot that is left, and what it learned stays, for every bot. The last bot cannot be deleted.
 
 ## Add your own tools
 

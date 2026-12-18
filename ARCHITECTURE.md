@@ -56,7 +56,7 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/files.ts` | Uploads into the workspace and downloads from it, as the agent's user. |
 | `src/secrets.ts` | Passwords and keys the bot uses by name, filled in as a tool runs and masked in what comes back. |
 | `skills/` | Skills that ship with Vantage, in the Agent Skills format. |
-| `src/persona.ts` | The system prompt: Amadeus or a blank slate, then the working principles. |
+| `src/persona.ts` | The system prompt: a bot's character (Amadeus or a blank slate), the other bots, the working principles, then its standing instructions. |
 | `src/setup.ts` | The setup questions in the terminal, then the access token and two-step sign-in. |
 | `install.sh`, `deploy/` | Installing, updating and rolling back. |
 | `web/` | The app. It installs to a phone's home screen. |
@@ -98,6 +98,8 @@ Nothing about which model is good at what is written in the code, because it wou
 | Approve for me | A model sees your own words and the action, and nothing else. Only a clear yes goes ahead. A no, a doubt or an error goes to you. |
 | Full access | Actions run. This is the default. |
 
+A chat's own mode comes first, then its bot's, then the one under Settings, Permissions.
+
 Every action passes through one function, `Permissions.allow`, whoever wants to take it: the main model, an agent that powers a chat, or one that was given a task. Agents always run in their own asking mode, whatever the mode of the chat, and Vantage answers for you. It only ever answers "once", so no agent collects standing permissions of its own.
 
 Questions are stored. After a restart they are still there, and the action runs once you answer.
@@ -133,7 +135,7 @@ Limits you set pause the run and ask. They do not end it.
 
 Current Claude models sign their reasoning and tie it to the conversation that produced it. If an earlier message, the system prompt or the tool list changes, the API can refuse the request. Prompt caches break the same way on every vendor. So:
 
-- The system prompt and tool list are frozen when a chat starts (`sessions.prefix`). New tools and a new persona show up in new chats.
+- The system prompt and tool list are frozen when a chat starts (`sessions.prefix`). New tools, new bots and changes to a bot show up in new chats. A tool taken from a bot stops at once all the same, because every call is checked against the bot's list.
 - Anything that changes, such as the time or recalled memories, is added to the newest user message and then never touched.
 - An agent keeps its own copy of a conversation. When a chat moves between an agent and another model, the newcomer gets the history as a transcript, with tool results marked as information.
 - A vendor's own reply is kept byte for byte, and goes back only to the connection that produced it. After a switch, the new vendor gets the plain text and tool results.
@@ -145,7 +147,7 @@ Each step is written to the database before the next one starts. A run that was 
 
 ## Memory
 
-Memories are short notes of three kinds: `profile`, `fact` and `lesson`. Profile notes go into every chat. The others are found by full-text search on each message, at most once per chat.
+Memories are short notes of three kinds: `profile`, `fact` and `lesson`. Profile notes are about the user, so every bot shares them, and they go into every chat. Facts and lessons belong to the bot that saved them, and are found by full-text search on each message, at most once per chat. A bot cannot see, search or forget another bot's.
 
 Memory grows in two ways. The model saves notes while it works. Five minutes after a chat goes quiet, its model also reads the chat again and saves, corrects or removes notes. That review does not see tool output, so a hostile web page cannot write itself into memory that way.
 
@@ -169,8 +171,13 @@ The built-in plugins, beyond the loop's own tools:
 | `secrets` | `secret_request`, `secret_list` | No. A request shows a masked field, and the bot learns only that it was saved |
 | `computer` | `browser_handoff` | No. It gives the browser to the user and waits |
 | `telegram` | None. It carries the chat to Telegram and back | |
+| `bots` | `bot_ask` | No. The task runs in a chat of the other bot, which asks like any other chat and is never freer than the one that asked |
 
 **Routines.** A routine is a prompt and what starts it: a time, a changed page, new mail, or a call to `/hooks/<id>`. Vantage checks pages and the inbox itself, so a quiet check costs no model call. What a page, mail or caller sent enters the chat as context next to the prompt, never as the user's words, so the reviewer does not take it for the user's wish. A webhook's key is a bearer token, `?key=`, or a GitHub signature of the body, compared in constant time. The model never sees it.
+
+**Bots.** A bot is a row in `bots`: name, personality, standing instructions, and an optional permission mode, model and list of plugins and add-ons. Every chat belongs to one (`sessions.bot_id`). Its character, instructions, the other bots and its tools go into the chat's frozen prefix, and its model is where a new chat starts. The loop's own tools (`ask_user`, `task_output`, `task_stop`) come with every bot. The first bot, the oldest, takes new chats that name none, Telegram, and the chats of a bot that is deleted. A deleted bot's facts and lessons lose their owner and are shared from then on. The upgrade made the first bot from the settings that described the one bot before, and gave it every chat and note.
+
+`bot_ask` opens a chat with the other bot, puts the task in it as context (Approve for me reads it as the request), and returns at once. The new chat's mode is set to the asking chat's when that one is stricter. When the new chat has nothing left to wait for (no input, no background task, no bot it asked in turn), its last words go back to the asking chat as context, once, and wake it. Both chats and the link are in the database, so an answer still arrives after a restart. Each chat records how far down the line it is, and the third bot in a row cannot pass the task on.
 
 **The browser.** One Chromium runs as the MCP user, with a profile in that user's home, so logins last. It listens for DevTools on the loopback address only, and the browser add-on connects to it there. The app's view is a screencast of JPEG frames over server-sent events. Clicks, scrolls and keys go back as DevTools input events, and only while the user holds the browser. Chromium is closed over DevTools before it is killed, so its cookies reach the disk, and it starts again on the next call after a crash.
 
@@ -215,6 +222,8 @@ The agent does have open internet access and can use whatever you put in its wor
 - **On a phone the browser shows at desktop width.** It scrolls sideways.
 - **Apps without Dynamic Client Registration cannot sign in yet**, Asana and Atlassian among them. A token in the Authorization header still works for apps that take one.
 - **Telegram shows no tables.** Its HTML has none, so they come through as plain text.
+- **A bot's tool list covers Vantage's own tools.** A subscription agent such as Claude Code brings its own, a shell among them, which the list cannot take away.
+- **A bot answers once.** If it ends its turn waiting on something Vantage does not track, such as a routine, that turn's words are its answer.
 - **No speech out.** Replies are text, in the app and in Telegram.
 - **Rollback restores the program, not the database.** Migrations only add, so the previous version can still read it. Keep it that way.
 - **`node:sqlite` is a release candidate** in Node 26. It sits behind `store.ts`, so it can be replaced in one place.
