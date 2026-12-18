@@ -75,7 +75,7 @@ input:not([type=radio], [type=checkbox]), select, textarea {
 }
 :is(input:not([type=radio], [type=checkbox]), select, textarea):focus-visible { outline: none; border-color: var(--accent-line); box-shadow: var(--ring); }
 input::placeholder, textarea::placeholder { color: var(--soft); opacity: 1; }
-.primary, .secondary { padding: 9px 18px; border-radius: 99px; font-weight: 600; white-space: nowrap; transition: filter .15s, background .15s; }
+.primary, .secondary { text-decoration: none; padding: 9px 18px; border-radius: 99px; font-weight: 600; white-space: nowrap; transition: filter .15s, background .15s; }
 .primary { background: var(--accent-fill); color: #fff; box-shadow: inset 0 1px 0 rgb(255 255 255 / 16%), 0 1px 2px var(--shadow), 0 6px 18px -8px var(--accent-fill); }
 .secondary { background: var(--control); box-shadow: inset 0 0 0 1px var(--line); }
 @media (hover: hover) { .primary:hover:enabled { filter: brightness(1.1); } .secondary:hover:enabled { background: var(--hover); } }
@@ -382,3 +382,4 @@ section > .channel + .channel { margin-top: 10px; }
   .login form { padding: 28px 20px 22px; }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before { animation: none !important; transition: none !important; } }
+.channel h4 { font-size: 13px; font-weight: 600; margin-top: 12px; }

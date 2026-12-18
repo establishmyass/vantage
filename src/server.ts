@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { dirname, extname, join } from 'node:path';
-import { addAddon, addonsView, removeAddon } from './addons.ts';
+import { addAddon, addConnector, addonsView, removeAddon } from './addons.ts';
 import type { Agent } from './agent.ts';
 import type { Agents } from './agents.ts';
 import type { Browser, Input } from './browser.ts';
@@ -397,7 +397,10 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       }
       return addonsView(mcp.config());
     }],
-    ['DELETE', /^\/api\/addons\/(\w+)$/, async ({ params: [id] }) => {
+    ['POST', /^\/api\/connectors$/, async ({ body }) => {
+      await mcp.configure(addConnector(mcp.config(), text(body, 'name').trim(), text(body, 'url').trim()));
+    }],
+    ['DELETE', /^\/api\/addons\/([\w-]+)$/, async ({ params: [id] }) => {
       await mcp.configure(removeAddon(mcp.config(), id!));
       return addonsView(mcp.config());
     }],
@@ -497,6 +500,21 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       const cache = file.endsWith('.woff2') ? 'public, max-age=31536000, immutable' : 'no-cache';
       response.writeHead(200, { ...HEADERS, 'content-type': TYPES[extname(file)] ?? TYPES['.js']!, 'cache-control': cache });
       return void response.end(content);
+    }
+    if (request.method === 'GET' && url.pathname === '/connectors/callback') {
+      // Arrives from the app's sign-in page without our cookie. The one-time `state` inside is what vouches for it.
+      // A page, not a redirect: a redirect that began on the app's site would reach Vantage without the cookie.
+      let title = 'Connected';
+      let note: string;
+      try {
+        note = `Vantage is signed in to ${await mcp.finishSignIn(url.searchParams)}. You can close this tab.`;
+      } catch (error) {
+        title = 'Not connected';
+        note = errorText(error);
+      }
+      const escape = (value: string) => value.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
+      response.writeHead(200, { ...HEADERS, 'content-type': TYPES['.html']!, 'cache-control': 'no-store' });
+      return void response.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/style.css"><script src="/theme.js"></script><main class="login"><form><img src="/icon.svg" alt="" width="56" height="56"><h1>${title}</h1><p>${escape(note)}</p><a class="text-button" href="/">Open Vantage</a></form></main></html>`);
     }
     if (request.method === 'GET' && url.pathname === '/oauth/callback') {
       // Arrives from OpenAI's site without our cookie. The one-time `state` inside is what vouches for it.

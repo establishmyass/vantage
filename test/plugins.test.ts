@@ -10,7 +10,9 @@ import { secretTools } from '../src/secrets.ts';
 import { Browser, browserTools } from '../src/browser.ts';
 import type { Tool } from '../src/types.ts';
 import { prepareFolders } from '../src/sandbox.ts';
-import { echo, fakeModel, kernel, tempDir } from './support.ts';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { echo, fakeModel, kernel, openStore, tempDir } from './support.ts';
 
 const call = (name: string, input: Record<string, unknown>) => ({ type: 'tool_call' as const, id: 'c1', name, input });
 const context = (sessionId = 's') => ({ sessionId, signal: new AbortController().signal });
@@ -320,4 +322,99 @@ test('while the user holds the browser the bot waits, and it can hand the browse
     + store.messages(session.id).filter(({ message }) => message.role === 'user' && message.content.some((block) => block.type === 'context' && block.label === 'Browser')).length;
   assert.equal(notes, 1, 'a hand-off the bot asked for needs no extra message');
   await close();
+});
+
+/** An app that needs a sign-in: OAuth with self-registration and PKCE, in front of an MCP server with one tool. */
+async function appWithSignIn() {
+  const { createHash, randomUUID } = await import('node:crypto');
+  const { McpServer, createMcpHandler } = await import('@modelcontextprotocol/server');
+  const { z } = await import('zod');
+  const mcp = createMcpHandler(() => {
+    const server = new McpServer({ name: 'crm', version: '1.0.0' });
+    server.registerTool('whoami', { description: 'Who is signed in', inputSchema: z.object({}) }, async () => ({ content: [{ type: 'text', text: 'ada' }] }));
+    return server;
+  });
+  const codes = new Map<string, { challenge: string; redirect: string }>();
+  const tokens = new Set<string>();
+  const seen: string[] = [];
+  const app = createServer(async (request, response) => {
+    const url = new URL(request.url!, base);
+    seen.push(`${request.method} ${url.pathname}`);
+    const body = await new Promise<string>((resolve) => { let text = ''; request.on('data', (chunk: Buffer) => { text += chunk; }).on('end', () => resolve(text)); });
+    const send = (status: number, value: object) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
+    if (url.pathname === '/.well-known/oauth-protected-resource/mcp') return send(200, { resource: `${base}/mcp`, authorization_servers: [base] });
+    if (url.pathname === '/.well-known/oauth-authorization-server') {
+      return send(200, { issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`,
+        response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'] });
+    }
+    if (url.pathname === '/register') return send(201, { ...JSON.parse(body), client_id: 'vantage-client' });
+    if (url.pathname === '/authorize') {
+      // The user signed in and agreed. Back to Vantage with a code bound to the PKCE challenge.
+      const code = randomUUID();
+      codes.set(code, { challenge: url.searchParams.get('code_challenge')!, redirect: url.searchParams.get('redirect_uri')! });
+      const back = new URL(url.searchParams.get('redirect_uri')!);
+      back.search = new URLSearchParams({ code, state: url.searchParams.get('state')!, iss: base }).toString();
+      return response.writeHead(302, { location: back.href }).end();
+    }
+    if (url.pathname === '/token') {
+      const form = new URLSearchParams(body);
+      const grant = codes.get(form.get('code') ?? '');
+      codes.delete(form.get('code') ?? '');
+      const verified = grant && createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url') === grant.challenge && form.get('redirect_uri') === grant.redirect;
+      if (!verified) return send(400, { error: 'invalid_grant' });
+      const token = randomUUID();
+      tokens.add(token);
+      return send(200, { access_token: token, token_type: 'Bearer', expires_in: 3600 });
+    }
+    if (url.pathname === '/mcp') {
+      if (!tokens.has(String(request.headers.authorization).replace('Bearer ', ''))) {
+        return response.writeHead(401, { 'www-authenticate': `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource/mcp"` }).end();
+      }
+      const answer = await mcp.fetch(new Request(url, { method: request.method, headers: request.headers as Record<string, string>, body: request.method === 'POST' ? body : undefined }));
+      response.writeHead(answer.status, Object.fromEntries(answer.headers));
+      return response.end(Buffer.from(await answer.arrayBuffer()));
+    }
+    send(404, {});
+  }).listen(0, '127.0.0.1');
+  await new Promise((resolve) => app.once('listening', resolve));
+  const base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+  return { base, seen, tokens, close: () => app.close() };
+}
+
+test('an app that asks for a sign-in connects once the user signs in, and the sign-in outlives a restart', async () => {
+  const app = await appWithSignIn();
+  const dataDir = tempDir();
+  const mcp = new McpPlugin('https://vantage.example');
+  const { host, store, close } = await kernel({ plugins: [mcp], dataDir, store: openStore(dataDir) });
+  await mcp.configure(JSON.stringify({ mcpServers: { crm: { url: `${app.base}/mcp` } } }));
+  let [status] = mcp.status();
+  assert.equal(status!.connected, false);
+  assert.equal(status!.error, 'Sign in to crm to connect.');
+  const signIn = new URL(status!.signIn!);
+  assert.equal(signIn.origin + signIn.pathname, `${app.base}/authorize`);
+  assert.equal(signIn.searchParams.get('redirect_uri'), 'https://vantage.example/connectors/callback');
+  assert.equal(signIn.searchParams.get('code_challenge_method'), 'S256');
+
+  // The minute timer must not start a new sign-in under the user while they are on the app's page.
+  await mcp.configure(mcp.config());
+  assert.equal(mcp.status()[0]!.signIn, status!.signIn, 'saving the settings again keeps the sign-in the user is in');
+  const back = await fetch(status!.signIn!, { redirect: 'manual' }).then((response) => new URL(response.headers.get('location')!));
+  await assert.rejects(mcp.finishSignIn(new URLSearchParams({ code: 'x', state: 'forged' })), /not one Vantage started/);
+  assert.equal(await mcp.finishSignIn(back.searchParams), 'crm');
+  [status] = mcp.status();
+  assert.equal(status!.connected, true, status!.error);
+  assert.equal((await host.run(call('crm__whoami', {}), context())).text, 'ada');
+  await assert.rejects(mcp.finishSignIn(back.searchParams), /already used/, 'a code works once');
+  assert.doesNotMatch(JSON.stringify(store.db.prepare('SELECT * FROM secrets').all()), /vantage-client|access_token/, 'the sign-in is sealed');
+  await close();
+
+  const again = new McpPlugin('https://vantage.example');
+  const restarted = await kernel({ plugins: [again], dataDir, store: openStore(dataDir) });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(again.status()[0]!.connected, true, 'no new sign-in after a restart');
+  assert.equal(app.seen.filter((line) => line === 'POST /register').length, 1, 'Vantage registered with the app once');
+  await again.configure(JSON.stringify({ mcpServers: {} }));
+  assert.deepEqual(restarted.store.secretNames('oauth:'), [], 'removing the app forgets the sign-in');
+  await restarted.close();
+  app.close();
 });

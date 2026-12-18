@@ -1226,6 +1226,16 @@ async function routinesPane() {
 
 /** What to say in a Tools section once the pane has been drawn again after a change. */
 let toolsNote;
+/** The section whose app the user went off to sign in to, in another tab. */
+let signingIn;
+window.addEventListener('focus', () => {
+  if (!signingIn || !$('settings').open || tab !== 'tools') return;
+  toolsNote = { key: signingIn, text: '' };
+  signingIn = undefined;
+  openSettings('tools');
+});
+
+const serverBadge = (server) => (server?.connected ? 'On' : server?.signIn ? 'Sign in' : server?.error ? 'Off' : 'Starting');
 
 async function toolsPane() {
   const tools = await api('GET', '/tools');
@@ -1235,7 +1245,7 @@ async function toolsPane() {
     toolsNote = text && { key, text };
     openSettings('tools');
   };
-  const block = (key, name, badge, on, ...body) => el('details', { className: 'channel', open: shown?.key === key },
+  const block = (key, name, badge, on, ...body) => el('details', { className: 'channel', open: shown?.key.split(':')[0] === key },
     el('summary', {}, icon('chevron'), name, el('span', { className: `badge${on ? ' on' : ''}`, textContent: badge })), ...body);
   const input = (name, label, options = {}) => field(label, el('input', { name, autocomplete: 'off', spellcheck: false, ...options }));
   /** A form whose empty fields are left out, so a saved secret stays as it is. */
@@ -1253,6 +1263,20 @@ async function toolsPane() {
     return node;
   };
   const saved = 'Saved. Leave empty to keep it.';
+  /** How a server is doing, with a way to sign in to it when it asks, and to take it out. */
+  const serverRows = (key, name, server) => {
+    const status = el('p', { className: server?.error && !server.signIn ? 'error' : 'soft', textContent: server?.connected ? `Connected, with ${server.tools} tools.` : server?.error ?? 'Starting…' });
+    const remove = async () => {
+      await api('DELETE', `/addons/${name}`);
+      reopen(key);
+    };
+    if (!server?.signIn) return [status, form(key, [], 'Check again', async () => reopen(key), [['Remove', remove]])];
+    const error = el('p', { className: 'error', role: 'alert' });
+    const removeButton = el('button', { type: 'button', className: 'text-button danger', textContent: 'Remove' });
+    removeButton.onclick = working(removeButton, error, remove);
+    const signIn = el('a', { className: 'primary', href: server.signIn, target: '_blank', rel: 'noopener', textContent: 'Sign in', onclick: () => { signingIn = key; } });
+    return [status, el('div', { className: 'actions' }, signIn, removeButton), error];
+  };
 
   const brave = tools.search.brave;
   const search = block('search', 'Web search', brave ? 'Brave' : 'Keyless', true,
@@ -1296,11 +1320,21 @@ async function toolsPane() {
             reopen(key, 'Added. New chats can use it.');
           }));
     }
-    const status = server?.connected ? `Connected, with ${server.tools} tools.` : server?.error ?? 'Starting…';
-    return block(key, addon.label, server?.connected ? 'On' : 'Starting', !!server?.connected, el('p', { textContent: addon.about }),
-      el('p', { className: server?.error ? 'error' : 'soft', textContent: status }),
-      form(key, [], 'Check again', async () => reopen(key), [['Remove', async () => { await api('DELETE', `/addons/${addon.id}`); reopen(); }]]));
+    return block(key, addon.label, serverBadge(server), !!server?.connected, el('p', { textContent: addon.about }), ...serverRows(key, addon.id, server));
   });
+
+  const own = tools.servers.filter((server) => !tools.addons.some((addon) => addon.id === server.name));
+  const connectors = block('connectors', 'Other apps', own.length ? String(own.length) : 'None', own.some((server) => server.connected),
+    el('p', { textContent: 'Any app with an MCP address, such as https://mcp.example.com/mcp. If it asks you to sign in, a button appears here.' }),
+    ...own.flatMap((server) => [el('h4', { textContent: server.name }), ...serverRows(`connectors:${server.name}`, server.name, server)]),
+    own.length > 0 && el('h4', { textContent: 'Add another' }),
+    form('connectors', [
+      input('name', 'Name', { required: true, pattern: '[A-Za-z0-9_-]{1,24}', title: 'Up to 24 letters, digits, - or _', placeholder: 'support-desk' }),
+      input('url', 'MCP address', { type: 'url', required: true, placeholder: 'https://' }),
+    ], 'Add', async ({ name, url }) => {
+      await api('POST', '/connectors', { name, url });
+      reopen('connectors', 'Added. If it asks you to sign in, a button appears above.');
+    }));
 
   const skillError = el('p', { className: 'error', role: 'alert' });
   const skills = el('ul', { className: 'list' }, ...tools.skills.map((skill) => {
@@ -1347,7 +1381,7 @@ async function toolsPane() {
   return [
     el('p', { textContent: 'What the bot works with beyond the chat. Each tool that changes something outside Vantage asks first, unless the chat has full access.' }),
     el('section', {}, search, email, secrets),
-    el('section', {}, el('h3', { textContent: 'Add-ons' }), ...addons),
+    el('section', {}, el('h3', { textContent: 'Add-ons' }), ...addons, connectors),
     el('section', {}, el('h3', { textContent: 'Skills' }),
       el('p', { textContent: 'Steps the bot follows for a kind of task. Some come with Vantage. The bot writes its own as it learns, and you can ask it to.' }),
       skills, skillError),

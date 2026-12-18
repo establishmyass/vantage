@@ -29,6 +29,36 @@ export const ADDONS: Record<string, Addon> = {
     fields: [{ key: 'key', label: 'Restricted key', secret: true }],
     config: ({ key }) => ({ url: 'https://mcp.stripe.com', headers: { Authorization: `Bearer ${key}` } }),
   },
+  linear: {
+    label: 'Linear',
+    about: 'Issues, projects and cycles in Linear. You sign in to Linear once, and the bot works with what you allow there.',
+    fields: [],
+    config: () => ({ url: 'https://mcp.linear.app/mcp' }),
+  },
+  notion: {
+    label: 'Notion',
+    about: 'Search, read and write pages and databases in your Notion workspace. You sign in to Notion and pick what it may see.',
+    fields: [],
+    config: () => ({ url: 'https://mcp.notion.com/mcp' }),
+  },
+  sentry: {
+    label: 'Sentry',
+    about: 'Errors, issues, traces and releases in Sentry, to find out what broke and why. You sign in to Sentry once.',
+    fields: [],
+    config: () => ({ url: 'https://mcp.sentry.dev/mcp' }),
+  },
+  vercel: {
+    label: 'Vercel',
+    about: 'Projects, deployments and their logs on Vercel. You sign in to Vercel once.',
+    fields: [],
+    config: () => ({ url: 'https://mcp.vercel.com/' }),
+  },
+  supabase: {
+    label: 'Supabase',
+    about: 'Projects, tables, SQL, edge functions and logs on Supabase. You sign in to Supabase once.',
+    fields: [],
+    config: () => ({ url: 'https://mcp.supabase.com/mcp' }),
+  },
   github: {
     label: 'GitHub',
     about: 'Repositories, issues, pull requests and releases. Give the token only the access it needs.',
@@ -49,6 +79,16 @@ export function addAddon(json: string, id: string, values: Record<string, unknow
   }
   const servers = parseMcpConfig(json);
   return JSON.stringify({ mcpServers: { ...servers, [id]: addon.config(filled) } }, null, 2);
+}
+
+/** An app's MCP address, added by hand. If the app asks for a sign-in, Settings offers one once it connects. */
+export function addConnector(json: string, name: string, address: string): string {
+  const servers = parseMcpConfig(json);
+  if (name in servers) throw new Error(`There is already one named "${name}".`);
+  if (!URL.canParse(address) || new URL(address).protocol !== 'https:') throw new Error('Enter the app’s MCP address, starting with https://.');
+  const config = JSON.stringify({ mcpServers: { ...servers, [name]: { url: new URL(address).href } } }, null, 2);
+  parseMcpConfig(config);
+  return config;
 }
 
 export function removeAddon(json: string, id: string): string {

@@ -102,9 +102,14 @@ test('the whole program: sign-in, chat over the event stream, kill, restart, res
   for (const path of ['/app.js', '/style.css', '/vendor/marked.js', '/vendor/purify.js', '/icon-192.png', '/manifest.webmanifest']) {
     assert.equal((await app.call('GET', path)).status, 200, path);
   }
-  for (const path of ['/../package.json', '/src/main.ts', '/vendor/../app.js/x', '/api/state', '/api/mcp', '/api/events']) {
+  for (const path of ['/../package.json', '/src/main.ts', '/vendor/../app.js/x', '/api/state', '/api/mcp', '/api/events', '/api/browser', '/api/browser/stream']) {
     assert.ok([401, 404].includes((await app.call('GET', path)).status), path);
   }
+  assert.equal((await app.call('POST', '/api/browser/take')).status, 401);
+  const forged = await app.call('GET', '/connectors/callback?state=forged&code=x&error_description=%3Cscript%3Ealert(1)%3C/script%3E');
+  assert.equal(forged.status, 200, 'an app’s sign-in comes back without our cookie');
+  assert.match(forged.body, /Not connected[\s\S]*not one Vantage started/);
+  assert.doesNotMatch(forged.body, /<script>alert/);
   assert.equal((await app.call('POST', '/api/login', { token: `${TOKEN}x` })).status, 401);
   assert.match(await app.login(), /HttpOnly; SameSite=Strict/);
   assert.equal((await app.call('POST', '/api/sessions', {}, { 'content-type': 'text/plain' })).status, 415, 'a cross-site form cannot post');

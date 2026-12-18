@@ -4,7 +4,7 @@ import { createServer, type RequestListener } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { ADDONS, addAddon, addonsView, removeAddon, upgradeAddons } from '../src/addons.ts';
+import { ADDONS, addAddon, addConnector, addonsView, removeAddon, upgradeAddons } from '../src/addons.ts';
 import { Notifier, notifyTool } from '../src/notify.ts';
 import { checkAccount, email } from '../src/plugins/email.ts';
 import { parseMcpConfig } from '../src/plugins/mcp.ts';
@@ -157,7 +157,7 @@ test('an add-on becomes an ordinary MCP entry, and its keys never reach the page
 
   const view = JSON.stringify(addonsView(config));
   assert.doesNotMatch(view, /rk_test_secret|alpaca-secret|PK1/);
-  assert.deepEqual(addonsView(config).map((addon) => [addon.id, addon.added]), Object.keys(ADDONS).map((id) => [id, id !== 'github']));
+  assert.deepEqual(addonsView(config).map((addon) => [addon.id, addon.added]), Object.keys(ADDONS).map((id) => [id, ['stripe', 'browser', 'trading'].includes(id)]));
   assert.deepEqual(Object.keys(parseMcpConfig(removeAddon(config, 'stripe'))), ['mine', 'browser', 'trading']);
 
   const old = JSON.parse(config);
@@ -167,6 +167,14 @@ test('an add-on becomes an ordinary MCP entry, and its keys never reach the page
   const custom = JSON.stringify({ mcpServers: { browser: { command: 'npx', args: ['@playwright/mcp', '--isolated'] } } });
   assert.equal(upgradeAddons(custom), custom, 'a browser the user set up by hand is theirs');
   assert.equal(upgradeAddons('{oops'), '{oops');
+
+  const crm = parseMcpConfig(addConnector(config, 'crm', ' https://mcp.example.com/mcp'.trim()));
+  assert.deepEqual(crm.crm, { url: 'https://mcp.example.com/mcp' });
+  assert.deepEqual(crm.stripe, servers.stripe, 'the others stay as they were');
+  assert.throws(() => addConnector(config, 'crm', 'http://mcp.example.com/mcp'), /https:\/\//);
+  assert.throws(() => addConnector(config, 'crm', 'not an address'), /https:\/\//);
+  assert.throws(() => addConnector(config, 'stripe', 'https://mcp.example.com/mcp'), /already one named "stripe"/);
+  assert.throws(() => addConnector(config, 'my crm', 'https://mcp.example.com/mcp'), /not a valid server name/);
 });
 
 test('the bot can alert the user, through the channels they set up', async () => {
