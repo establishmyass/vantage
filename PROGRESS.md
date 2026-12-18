@@ -24,13 +24,18 @@ Last updated 2026-12-18. The design and its reasons are in [ARCHITECTURE.md](ARC
 | Routines started by a schedule, a changed page, new mail or a webhook | Built and tested. Webhook keys as a bearer token, `?key=` and a GitHub signature |
 | Files and pictures in a chat, and downloads of what the bot makes | Built and tested. Checked in Chromium |
 | Secrets the bot uses without seeing them | Built and tested |
-| One browser that keeps its logins, a live view, take over and hand back | Built and tested against real Chromium in the production image. Checked in the app at desktop and phone size |
+| One browser that keeps its logins, a live view, take over and hand back. It opens no port, so the bot's shell cannot drive it | Built and tested against real Chromium in the production image. Checked in the app at desktop and phone size |
+| The bot signs in by itself: saved passwords, codes from an authenticator key, and reCAPTCHA v2, v3 and Turnstile through 2Captcha, CapSolver or Anti-Captcha | Built. Tested against real Chromium with stand-in CAPTCHA pages and a stand-in solving service |
 | Apps that need a sign-in: Linear, Notion, Sentry, Vercel, Supabase, or any by address | Built. Tested against a stand-in sign-in server only |
-| Telegram: chat, pictures, files, voice notes, cards with buttons, alerts | Built. Tested against a stand-in for Telegram's API only |
-| Voice in the app | Built. Tested with a stand-in speech service and Chromium's fake microphone |
+| Telegram, Slack and Discord: chat, pictures, files, voice, cards with buttons, alerts | Built. Tested against stand-ins for each app's API only |
+| Voice in the app, and replies read aloud in the app and in the chat apps | Built. Tested with a stand-in speech service and Chromium's fake microphone |
 | Rules in the user's own words for Approve for me | Built. Tested with a scripted reviewer only |
+| Workflows: a chore saved once runs again step by step without a model | Built. Tested with a scripted model only |
+| Several bots, each with its own character, model, permissions, tools and memory, that hand work to each other | Built. Tested with scripted models only |
+| Passkeys as a second way to sign in | Built. Tested with a software authenticator and Chromium's virtual one |
+| A quieter look, in the manner of a system app | Built. Checked in Chromium at desktop and phone sizes in both themes, every text at WCAG AA contrast or better |
 
-80 tests run in the container with the same privileges as production. One drives the real Chromium in the image.
+107 tests run in the container with the same privileges as production. Three drive the real Chromium in the image.
 
 ## Checked on a live server
 
@@ -95,17 +100,16 @@ Earlier, with the first version: a server reboot, a frozen process, and a backup
 - **Real Claude, GPT, Grok or Gemini models through an API key.**
 - **Debian, and Ubuntu 24.04.** Their Podman versions accept the service files. No full install was run, so Caddy on its own network (pasta) has run only with Podman 5.
 - **Safari and real phones.**
-- **Telegram's real API, real sign-ins to Linear, Notion, Sentry, Vercel or Supabase, and a real speech service.** Each was tested against a stand-in that follows the published protocol.
-- **Whether a real model follows the rules for Approve for me.** The test checks that the rules reach the reviewer, with a scripted reply.
+- **The real APIs of Telegram, Slack and Discord, real sign-ins to Linear, Notion, Sentry, Vercel or Supabase, a real speech service, and a real CAPTCHA service.** Each was tested against a stand-in that follows the published protocol. A real CAPTCHA on a real site was never solved.
+- **Passkeys on a real phone or security key.** Only a software authenticator and Chromium's virtual one were used.
+- **Anything this round built that a model drives.** Live model tests were skipped at the user's request while their GPU is busy. So whether a real model follows the rules for Approve for me, saves a useful workflow, hands work to another bot well, or calls the CAPTCHA tool at the right time is untested. The tests check the plumbing with scripted models.
 
 ## Next
 
 The general-purpose platform comes first. Work on making money waits until it is solid.
 
-1. Sign in to each plan once, and check the usage display against the vendor's own.
-2. Several bots, each with its own persona, memory, tools and permissions, that can hand work to one another.
-3. Close the browser's DevTools port to the bot's shell, for example with a pipe in place of a port.
-4. Workflows that the bot records once and Vantage replays without a model, for chores that do not change.
-5. Slack and Discord as chat surfaces, the way Telegram works now. Spoken replies.
-6. Passkeys, as a second way to sign in.
-7. A smaller image: Chromium makes it 1.3 GB instead of 0.5 GB.
+1. Run the model-driven parts of this round against a real model once the GPU is free: rules, workflows, bots asking bots, and CAPTCHAs.
+2. Sign in to each plan once, and check the usage display against the vendor's own.
+3. Give each MCP server a user of its own. Today they all run as the browser's user.
+
+Not planned: a smaller image that fetches Chromium on first use. The browser is part of the core, so nearly every install would fetch it anyway, and a download at first use is one more way for it to fail.
