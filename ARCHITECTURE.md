@@ -49,7 +49,12 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/server.ts` | Sign-in, the JSON API, the event stream, static files. |
 | `src/security.ts` | Codes from the authenticator app, recovery codes, and slowing down guessing. |
 | `src/notify.ts` | Alerts by email, webhook and text message, and the bot's own `notify_user`. |
-| `src/addons.ts` | Ready-made MCP servers (browser, trading, payments, GitHub), set up with a form. |
+| `src/addons.ts` | Ready-made MCP servers (browser, Linear, Notion, Sentry, Vercel, Supabase, trading, payments, GitHub), set up with a form. |
+| `src/browser.ts` | The one Chromium: starts it, streams its screen, passes the user's input, and decides who holds it. |
+| `src/telegram.ts` | Chat over Telegram: pairing, messages, files, voice notes, and cards with buttons. |
+| `src/voice.ts` | Speech to text through any service with OpenAI's transcription API. |
+| `src/files.ts` | Uploads into the workspace and downloads from it, as the agent's user. |
+| `src/secrets.ts` | Passwords and keys the bot uses by name, filled in as a tool runs and masked in what comes back. |
 | `skills/` | Skills that ship with Vantage, in the Agent Skills format. |
 | `src/persona.ts` | The system prompt: Amadeus or a blank slate, then the working principles. |
 | `src/setup.ts` | The setup questions in the terminal, then the access token and two-step sign-in. |
@@ -100,6 +105,12 @@ Questions are stored. After a restart they are still there, and the action runs 
 Two things do not ask. Tools marked `safe` only touch Vantage's own notes, schedules and questions. And each agent decides what counts as just looking: Claude Code and Codex read files and run harmless commands without a request.
 
 `ask_user` lets the bot put a question in the queue in any mode, when a decision is yours.
+
+**Rules for Approve for me.** The user can write up to 20 rules of each kind, in their own words: what may go ahead without asking, and what must always be asked first. The reviewer reads them before its own guidance. When both kinds fit an action, asking first wins. Rules steer a model, so they are advice it follows, not a lock.
+
+**Guards.** A plugin can turn a tool call away before the permission check, with a reason the model reads. The browser uses one: while the user holds it, the bot's browser tools are refused, and the bot hears when it comes back.
+
+**Secrets.** A tool input names a secret as `{{secret:NAME}}`. The person approving the call sees the name. The value goes in only as the tool runs, and in the result the value, URL-encoded or in base64, turns back into the name. So the model never reads it, and neither does the reviewer.
 
 ## Long runs
 
@@ -154,6 +165,16 @@ The built-in plugins, beyond the loop's own tools:
 | `email` | `email_list`, `email_read`, `email_send`, `email_update` | Sending and changing mail |
 | `skills` | `skill`, `skill_save` | No. A skill is text the bot reads, and saving one is how it learns |
 | `notify` | `notify_user` | No. It goes through the channels the user set up, at most once in two minutes per chat |
+| `routines` | `routine_create`, `routine_list`, `routine_update`, `routine_delete` | No. A routine only puts a prompt in the chat it belongs to, and each run asks like any other |
+| `secrets` | `secret_request`, `secret_list` | No. A request shows a masked field, and the bot learns only that it was saved |
+| `computer` | `browser_handoff` | No. It gives the browser to the user and waits |
+| `telegram` | None. It carries the chat to Telegram and back | |
+
+**Routines.** A routine is a prompt and what starts it: a time, a changed page, new mail, or a call to `/hooks/<id>`. Vantage checks pages and the inbox itself, so a quiet check costs no model call. What a page, mail or caller sent enters the chat as context next to the prompt, never as the user's words, so the reviewer does not take it for the user's wish. A webhook's key is a bearer token, `?key=`, or a GitHub signature of the body, compared in constant time. The model never sees it.
+
+**The browser.** One Chromium runs as the MCP user, with a profile in that user's home, so logins last. It listens for DevTools on the loopback address only, and the browser add-on connects to it there. The app's view is a screencast of JPEG frames over server-sent events. Clicks, scrolls and keys go back as DevTools input events, and only while the user holds the browser. Chromium is closed over DevTools before it is killed, so its cookies reach the disk, and it starts again on the next call after a crash.
+
+**Apps that need a sign-in.** For a remote MCP server that answers 401, Vantage follows the MCP authorization spec: it finds the app's sign-in server, registers itself there (Dynamic Client Registration), and sends the user to sign in with PKCE. The tokens are sealed in the vault for that server and address. The app sends the browser back to `/connectors/callback`. That page needs no session, because the cookie is SameSite=Strict and does not come along on a trip from another site. A one-time `state` stands in for it, compared in constant time.
 
 Add-ons are entries in the MCP configuration and nothing more. Removing one removes its entry. The trading add-on starts with `ALPACA_PAPER_TRADE=true`. Python servers run through `uvx`, which fetches them on first use into the MCP user's home.
 
@@ -173,6 +194,8 @@ Then inside:
 4. Vantage's port is open on the server's loopback address only. The internet reaches it through Caddy, over HTTPS, and everything but the sign-in page needs a signed-in browser.
 5. Caddy runs in its own container, with no access to Vantage's data or secrets. Of the server's loopback ports, its network reaches Vantage's only.
 6. Passwords and tokens for alerts are stored encrypted, like API keys, and never sent back to the browser. Only the webhook's host is shown.
+7. A file the bot links to is served as a download unless it is a picture, so a page the bot wrote never runs as this site. Reads and writes of the workspace run as the agent's user.
+8. The Telegram bot answers only the account that opened its one-time pairing link. Taps on buttons from anyone else are ignored, and no card asks for a secret there.
 
 The agent does have open internet access and can use whatever you put in its workspace. The system prompt tells it to treat web pages and files as information, which lowers the risk of prompt injection but does not remove it. Do not keep keys in the workspace.
 
@@ -188,5 +211,10 @@ The agent does have open internet access and can use whatever you put in its wor
 - **No automatic backup.** See the README for a manual one.
 - **Memory search matches words, not meaning.** Embeddings are the next step once there are enough notes for that to matter.
 - **Schedules are intervals**, not calendar rules. A daily task drifts by an hour when the clocks change.
+- **The browser's DevTools port is open to the bot's shell.** It listens on the loopback address, which the shell shares. A command could drive the browser without the add-on, and without the guard that pauses it while the user holds the browser. In Ask before you go, that command still asks first.
+- **On a phone the browser shows at desktop width.** It scrolls sideways.
+- **Apps without Dynamic Client Registration cannot sign in yet**, Asana and Atlassian among them. A token in the Authorization header still works for apps that take one.
+- **Telegram shows no tables.** Its HTML has none, so they come through as plain text.
+- **No speech out.** Replies are text, in the app and in Telegram.
 - **Rollback restores the program, not the database.** Migrations only add, so the previous version can still read it. Keep it that way.
 - **`node:sqlite` is a release candidate** in Node 26. It sits behind `store.ts`, so it can be replaced in one place.

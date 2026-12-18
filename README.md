@@ -3,12 +3,17 @@
 A personal AI agent that runs around the clock on your own server. You talk to it in a web app. It uses the models you already pay for, works on long tasks by itself, and asks when a decision is yours.
 
 - **Your models.** Claude, ChatGPT, Grok and Google AI plans, or API keys from Anthropic, OpenAI, xAI, Google, OpenRouter and any compatible server. Pick one, or let it choose for each chat.
-- **One set of permissions.** Ask before you go, Approve for me, or Full access. The same rule covers the main chat and every agent it hands work to.
+- **One set of permissions.** Ask before you go, Approve for me, or Full access. The same rule covers the main chat and every agent it hands work to. Approve for me follows rules you write in your own words.
 - **Built for long work.** No step limit and no time limit. It survives outages, restarts and used-up plans, and it notices when it goes in circles.
 - **Plan usage in view.** How much of each 5-hour, daily and weekly limit is used and how much is left, with reset times, as each plan reports them.
 - **Locked down.** Signing in takes the access token and a code from an authenticator app, and guessing gets slower with every miss. The installer turns on a firewall that lets in SSH and the web only.
-- **Tools for making money.** Web search and reading, one mailbox, a real browser, stock trading through Alpaca (play money until you switch), Stripe payments and GitHub. Plus skills for researching opportunities, watching prices and launching a digital product, and the bot saves its own as it learns.
-- **It tells you.** By email, webhook or text message, when it waits for your answer, hits an error or gets stuck, and when a watch it runs finds something.
+- **Routines.** Standing work that starts on a schedule, when a web page changes, when mail arrives, or when another service calls its address. Quiet checks cost no model call.
+- **A browser you can watch.** One Chromium that keeps its logins. Watch the bot work, take over for a sign-in, a code or a CAPTCHA, and hand it back.
+- **Your apps.** Linear, Notion, Sentry, Vercel, Supabase or any MCP server, with a Sign in button for apps that ask. Web search and reading, one mailbox, GitHub, Stripe, and stock trading through Alpaca (play money until you switch).
+- **From anywhere.** The web app installs on a phone. Telegram works like the app, with buttons for every question. Speak instead of typing, in either.
+- **Files and secrets.** Attach files and pictures, and download what the bot makes. It uses passwords and keys without seeing them.
+- **Skills.** Four ship with it, and the bot saves its own as it learns.
+- **It tells you.** By Telegram, email, webhook or text message, when it waits for your answer, hits an error or gets stuck, and when a routine finds something.
 - **Dark or light.** Blue-black or red on white, following your device unless you pick one.
 
 How it works: [ARCHITECTURE.md](ARCHITECTURE.md). What has been tested and what has not: [PROGRESS.md](PROGRESS.md).
@@ -48,6 +53,7 @@ Under Settings, Alerts. Each channel has a button to send a test.
 - **Email** through any mail server. Many providers want an app password here.
 - **Webhook**: a POST with JSON to any address. Slack and Discord show it as a message.
 - **Text message** through [Twilio](https://www.twilio.com), with your Account SID, auth token and numbers.
+- **Telegram**: make a bot with [@BotFather](https://t.me/BotFather) and paste its token. Then open the link Vantage shows, which pairs your account. Only that account can use the bot, and anyone else gets no answer. From then on you can chat there too: messages, pictures, files and voice notes go to one chat, `/new` starts another, and `/stop` stops it. Questions and approvals arrive with buttons. A password is never asked for there.
 
 An alert says what happened and links to the chat. Questions and approvals can include the command in question, so pick channels you trust with that.
 
@@ -112,11 +118,29 @@ Under Settings, Tools.
 - **Web search** works without a key by reading Bing's results page, which can turn a server away. A [Brave Search API](https://brave.com/search/api/) key makes it dependable. Pages come back as Markdown. Addresses on the server itself and its private network are refused, so a web page cannot point the bot at them.
 - **Email**: one mailbox over IMAP and SMTP. Reading and searching run freely. Sending, moving and marking mail ask first unless the chat has full access. Many providers want an app password here.
 - **Add-ons**, each a form instead of JSON:
-  - **Browser**: [Playwright MCP](https://github.com/microsoft/playwright-mcp) with the Chromium in the image, for pages that need JavaScript, clicks or a login.
+  - **Browser**: [Playwright MCP](https://github.com/microsoft/playwright-mcp), joined to one Chromium that keeps its logins between tasks. The Browser button shows it live. Take control to click, type or sign in, then hand it back. While you hold it, the bot waits. It hands the browser to you by itself when a page wants a password, a code, a passkey or a CAPTCHA.
+  - **Linear, Notion, Sentry, Vercel and Supabase**, through each maker's own MCP server. Press Sign in, approve Vantage on the app's page, and it connects. Add any other app by its `https://` address under Other apps.
   - **Stock trading**: [Alpaca's MCP server](https://github.com/alpacahq/alpaca-mcp-server). It trades with play money. To trade real money, set `ALPACA_PAPER_TRADE` to `false` in the MCP configuration, knowing what that means.
   - **Payments**: [Stripe's MCP server](https://docs.stripe.com/mcp), with a restricted key.
   - **GitHub**: [GitHub's MCP server](https://github.com/github/github-mcp-server), with a personal access token.
+- **Secrets**: passwords and keys the bot can use but never sees. When it needs one, it puts a masked field in the chat. It writes `{{secret:NAME}}` in a tool's input, the value goes in only as the tool runs, and it is masked again in what comes back. Add-on settings can name secrets the same way.
+- **Voice**: any speech-to-text service with OpenAI's API, such as OpenAI, Groq or a Whisper server of your own. Then a microphone shows next to the message box, and Telegram voice notes work.
 - **Skills** in the [Agent Skills](https://agentskills.io/specification) format: a folder with a `SKILL.md`. Four come with Vantage. The bot saves its own in `/data/skills` when it works out a better way, and loads one before a task it fits.
+
+## Routines
+
+Ask for one in a chat ("every morning at 8, sum up my inbox", "tell me when this page changes"), or see them under Settings, Routines. Each one runs in the chat where you asked for it. The page lists its last runs and why each started, and can run, pause or delete it.
+
+- **On a schedule**, once or every so many minutes.
+- **When a page changes.** Vantage reads the page itself, every 5 minutes or more, and wakes the chat only with what changed.
+- **When mail arrives** in the bot's mailbox, from anyone or from the senders you name.
+- **When another service calls.** The routine gets its own address and key, shown under Settings, Routines:
+
+```sh
+curl -X POST https://your.domain/hooks/7 -H "Authorization: Bearer <key>" -d '{"order": 1042}'
+```
+
+The key also works as `?key=`, or as a GitHub webhook secret. What a page, mail or caller sends reaches the chat apart from your prompt, so Approve for me never mistakes it for your wish.
 
 ## Add your own tools
 
