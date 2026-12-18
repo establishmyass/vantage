@@ -15,7 +15,7 @@ import { checkAccount, emailAccount, type Account } from './plugins/email.ts';
 import type { McpPlugin } from './plugins/mcp.ts';
 import { CHANNELS, type Channel, type Channels, type Notifier } from './notify.ts';
 import { forgetMemory, listMemories } from './plugins/memory.ts';
-import { cancelJob, listJobs } from './plugins/schedule.ts';
+import { deleteRoutine, hookKey, listRoutines, MAX_HOOK_BODY, pauseRoutine, receiveHook, runNow } from './plugins/routines.ts';
 import { deleteSkill, listSkills } from './plugins/skills.ts';
 import { braveKey, checkBraveKey } from './plugins/web.ts';
 import { PRESETS, type Models } from './providers/index.ts';
@@ -64,18 +64,23 @@ const FILES: Record<string, string> = {
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest();
 
-async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
-  // A cross-site form cannot send this type without the browser asking us first, which we never allow.
-  if (!request.headers['content-type']?.startsWith('application/json')) throw new HttpError(415, 'Expected JSON.');
+async function readBody(request: IncomingMessage, max: number): Promise<Buffer> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new HttpError(413, 'That message is too large.');
+    if (size > max) throw new HttpError(413, 'That is too large.');
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks);
+}
+
+async function readJson(request: IncomingMessage): Promise<Record<string, unknown>> {
+  // A cross-site form cannot send this type without the browser asking us first, which we never allow.
+  if (!request.headers['content-type']?.startsWith('application/json')) throw new HttpError(415, 'Expected JSON.');
+  const raw = await readBody(request, MAX_BODY);
   try {
-    const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+    const body: unknown = JSON.parse(raw.toString('utf8') || '{}');
     if (body && typeof body === 'object' && !Array.isArray(body)) return body as Record<string, unknown>;
   } catch {
     // Falls through to the error below.
@@ -389,8 +394,15 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     }],
     ['GET', /^\/api\/memories$/, () => listMemories(store)],
     ['DELETE', /^\/api\/memories\/(\d+)$/, ({ params: [id] }) => void forgetMemory(store, Number(id))],
-    ['GET', /^\/api\/jobs$/, () => listJobs(store)],
-    ['DELETE', /^\/api\/jobs\/(\d+)$/, ({ params: [id] }) => void cancelJob(store, Number(id))],
+    ['GET', /^\/api\/routines$/, () => listRoutines(store)],
+    ['DELETE', /^\/api\/routines\/(\d+)$/, ({ params: [id] }) => void deleteRoutine(store, Number(id))],
+    ['PUT', /^\/api\/routines\/(\d+)$/, ({ params: [id], body }) => void pauseRoutine(store, Number(id), body.paused === true)],
+    ['GET', /^\/api\/routines\/(\d+)\/key$/, ({ params: [id] }) => ({ key: hookKey(store, Number(id)) })],
+    ['POST', /^\/api\/routines\/(\d+)\/run$/, async ({ params: [id] }) => {
+      const { sessionId, ran } = await runNow(store, Number(id));
+      if (ran) agent.wake(sessionId);
+      return { ran };
+    }],
     ['GET', /^\/api\/usage$/, () => store.usageSince(Date.now() - 30 * 86_400_000)],
   ];
 
@@ -455,6 +467,21 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       }
       response.writeHead(303, { ...HEADERS, location: `/#signin=${encodeURIComponent(outcome)}` });
       return void response.end();
+    }
+    const hook = request.method === 'POST' && /^\/hooks\/(\d+)$/.exec(url.pathname);
+    if (hook) {
+      // Called by other services, without our cookie. The routine's own key is what vouches for the call.
+      const header = (name: string) => [request.headers[name]].flat()[0];
+      try {
+        const sessionId = receiveHook(store, Number(hook[1]), {
+          authorization: header('authorization'), signature: header('x-hub-signature-256'),
+          key: url.searchParams.get('key') ?? undefined, body: await readBody(request, MAX_HOOK_BODY),
+        });
+        agent.wake(sessionId);
+      } catch (error) {
+        throw new HttpError((error as { status?: number }).status ?? 500, errorText(error));
+      }
+      return json(202, { accepted: true });
     }
     if (request.method === 'POST' && url.pathname === '/api/login') {
       // Caddy sets this header afresh, dropping any the client sent, and nothing else can reach this port.

@@ -319,8 +319,8 @@ function setRunning(value, startedAt = since, status) {
     : since ? ['Working for ', clock('since', since)] : ['Working']));
 }
 
-/** Scheduled runs, for the start page. Fetched when it opens, since they change only when a chat changes them. */
-let jobs = [];
+/** Routines, for the start page. Fetched when it opens, since they change only when a chat changes them. */
+let routines = [];
 
 /** The start page reports, the way an assistant would on your return: what needs you, what runs, what comes next. */
 function renderReport() {
@@ -332,11 +332,14 @@ function renderReport() {
     : working.length ? `${many(working.length, 'One chat is', 'chats are')} at work.`
     : 'All quiet.';
   const link = (id) => el('a', { href: `#/c/${id}`, textContent: sessions.find((session) => session.id === id)?.title ?? 'a chat' });
-  const next = jobs.find((job) => sessions.some((session) => session.id === job.sessionId));
+  const active = routines.filter((routine) => !routine.paused && sessions.some((session) => session.id === routine.sessionId));
+  const next = active.find((routine) => routine.kind === 'time');
+  const listening = active.length - active.filter((routine) => routine.kind === 'time').length;
   const facts = [
     working.length && ['At work on ', ...working.flatMap((session, index) => [index ? ', ' : '', link(session.id)]), '.'],
-    next && [`${many(jobs.length, 'One run is', 'runs are')} scheduled. The next is in `, clock('until', next.nextAt), ', in ', link(next.sessionId), '.'],
-    !approvals.length && !working.length && !next && ['Nothing runs and nothing waits for you. Give Vantage its next job below.'],
+    next && ['The next scheduled run is in ', clock('until', next.nextAt), ', in ', link(next.sessionId), '.'],
+    listening > 0 && [`${many(listening, 'One routine waits', 'routines wait')} for a page, mail or a call.`],
+    !approvals.length && !working.length && !active.length && ['Nothing runs and nothing waits for you. Give Vantage its next job below.'],
   ].filter(Boolean);
   $('facts').replaceChildren(...facts.map((parts) => el('p', {}, ...parts)));
 }
@@ -345,8 +348,8 @@ function showWelcome() {
   if (canChat()) {
     $('transcript').replaceChildren(el('div', { className: 'welcome' }, el('h1', { id: 'report' }), el('div', { id: 'facts', className: 'facts' })));
     renderReport();
-    api('GET', '/jobs').then((list) => {
-      jobs = list;
+    api('GET', '/routines').then((list) => {
+      routines = list;
       renderReport();
     }, () => {});
     return;
@@ -630,7 +633,7 @@ const TABS = {
   behaviour: ['Behaviour', behaviourPane],
   alerts: ['Alerts', alertsPane],
   memory: ['Memory', memoryPane],
-  scheduled: ['Scheduled', scheduledPane],
+  routines: ['Routines', routinesPane],
   tools: ['Tools', toolsPane],
   usage: ['Usage', usagePane],
   account: ['Account', accountPane],
@@ -975,10 +978,55 @@ async function memoryPane() {
     'Nothing yet. Vantage saves what will help in later chats, and you can ask it to remember something.');
 }
 
-async function scheduledPane() {
-  const repeat = (ms) => (ms ? `, then every ${ms / 60000} min` : '');
-  return removable(await api('GET', '/jobs'), (job) => [job.prompt, `${when(job.nextAt)}${repeat(job.everyMs)}`], 'Cancel', '/jobs',
-    'Nothing is scheduled. Ask for something like “check this page every hour and tell me when it changes”.');
+const TRIGGERS = {
+  time: (routine) => `${routine.everyMs ? `Every ${minutes(routine.everyMs)}` : 'Once'}. Next ${when(routine.nextAt)}.`,
+  webhook: () => 'When its address is called.',
+  watch: (routine) => `When ${routine.config.url} changes. Looks every ${minutes(routine.everyMs)}.`,
+  mail: (routine) => `When mail comes${routine.config.from?.length ? ` from ${routine.config.from.join(', ')}` : ''}. Looks every ${minutes(routine.everyMs)}.`,
+};
+const minutes = (ms) => (ms === 604_800_000 ? 'week' : ms === 86_400_000 ? 'day' : ms === 3_600_000 ? 'hour'
+  : !(ms % 86_400_000) ? `${ms / 86_400_000} days` : !(ms % 3_600_000) ? `${ms / 3_600_000} hours` : `${ms / 60_000} min`);
+
+async function routinesPane() {
+  const list = await api('GET', '/routines');
+  if (!list.length) return [el('p', { textContent: 'No routines yet. Ask for something like “every morning at 8, brief me on the news”, “tell me when this page changes”, or “when Dana emails, draft a reply”.' })];
+  const error = el('p', { className: 'error', role: 'alert' });
+  const action = (label, work, danger) => {
+    const button = el('button', { className: `text-button${danger ? ' danger' : ''}`, type: 'button', textContent: label });
+    button.onclick = working(button, error, work);
+    return button;
+  };
+  const rows = list.map((routine) => {
+    const chat = sessions.find((session) => session.id === routine.sessionId);
+    const last = routine.runs[0];
+    const status = [
+      routine.paused ? 'Paused.' : TRIGGERS[routine.kind](routine),
+      last ? `Last ran ${when(last.at)}, ${last.why.toLowerCase()}.` : 'Has not run yet.',
+    ].join(' ');
+    const details = el('div', {}, routine.prompt, el('p', { textContent: status }));
+    if (chat) details.append(el('p', {}, 'In ', el('a', { href: `#/c/${chat.id}`, textContent: chat.title, onclick: () => $('settings').close() }), '.'));
+    if (routine.error) details.append(el('p', { className: 'error', textContent: `The last look failed: ${routine.error}` }));
+    if (routine.kind === 'webhook') {
+      const address = el('code', { textContent: `${location.origin}/hooks/${routine.id}` });
+      const key = el('code', { textContent: '••••••••' });
+      const show = action('Show key', async () => {
+        key.textContent = (await api('GET', `/routines/${routine.id}/key`)).key;
+        show.remove();
+      });
+      details.append(el('p', {}, 'Address ', address), el('p', {}, 'Key ', key, ' ', show),
+        el('p', { textContent: 'Send the key as “Authorization: Bearer <key>”, or add ?key=<key> to the address. For GitHub, put the key in the webhook’s Secret field.' }));
+    }
+    const redraw = async (work) => {
+      await work();
+      openSettings('routines');
+    };
+    const buttons = el('div', { className: 'actions' },
+      action('Run now', () => redraw(() => api('POST', `/routines/${routine.id}/run`))),
+      action(routine.paused ? 'Resume' : 'Pause', () => redraw(() => api('PUT', `/routines/${routine.id}`, { paused: !routine.paused }))),
+      action('Delete', () => redraw(() => api('DELETE', `/routines/${routine.id}`)), true));
+    return el('li', {}, details, buttons);
+  });
+  return [error, el('ul', { className: 'list' }, ...rows)];
 }
 
 /** What to say in a Tools section once the pane has been drawn again after a change. */

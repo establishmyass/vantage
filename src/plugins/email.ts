@@ -33,7 +33,7 @@ const smtp = (account: Account) => createTransport({
 });
 
 /** Opens `folder` for the length of `work`, and always logs out again. */
-async function inFolder<T>(account: Account, folder: string, write: boolean, work: (client: ImapFlow) => Promise<T>): Promise<T> {
+export async function inFolder<T>(account: Account, folder: string, write: boolean, work: (client: ImapFlow) => Promise<T>): Promise<T> {
   const client = imap(account);
   await client.connect();
   try {
@@ -60,7 +60,7 @@ export async function checkAccount(account: Account): Promise<void> {
   await smtp(account).verify().catch((error: Error) => { throw new Error(`SMTP: ${error.message}`); });
 }
 
-const who = (list?: { name?: string; address?: string }[]) => (list ?? []).map((item) => (item.name ? `${item.name} <${item.address}>` : item.address)).join(', ');
+export const who = (list?: { name?: string; address?: string }[]) => (list ?? []).map((item) => (item.name ? `${item.name} <${item.address}>` : item.address)).join(', ');
 
 export const email: Plugin = {
   name: 'email',

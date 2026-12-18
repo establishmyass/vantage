@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { McpPlugin, parseMcpConfig } from '../src/plugins/mcp.ts';
 import { memory, recall, saveMemory, searchMemories } from '../src/plugins/memory.ts';
-import { fireDue, listJobs, schedule } from '../src/plugins/schedule.ts';
+import { checkDue, fireDue, listRoutines, receiveHook, routines, runNow } from '../src/plugins/routines.ts';
 import { shell } from '../src/plugins/shell.ts';
 import { prepareFolders } from '../src/sandbox.ts';
 import { echo, fakeModel, kernel, tempDir } from './support.ts';
@@ -65,25 +65,97 @@ test('the memory review sees the conversation but never tool output', async (t) 
   await close();
 });
 
-test('scheduled tasks run once each, and missed repeats become one', async () => {
-  const { store, host, close } = await kernel({ plugins: [schedule] });
+test('timed routines run once each, a one-off goes away, and missed repeats become one', async () => {
+  const { store, host, close } = await kernel({ plugins: [routines] });
   const session = store.createSession('none', 'm');
   const inbox = () => store.inbox(session.id).map((item) => item.text);
-  const bad = await host.run(call('schedule_create', { prompt: 'x', at: '2099-01-01T09:00:00' }), context(session.id));
-  assert.ok(bad.isError, 'a time without an offset is refused');
-  assert.ok((await host.run(call('schedule_create', { prompt: 'x' }), context(session.id))).isError);
-  const soon = new Date(Date.now() + 1000).toISOString();
-  assert.ok(!(await host.run(call('schedule_create', { prompt: 'once', at: soon }), context(session.id))).isError);
-  await host.run(call('schedule_create', { prompt: 'often', every_minutes: 10 }), context(session.id));
+  const create = (trigger: Record<string, unknown>, prompt = 'x') => host.run(call('routine_create', { prompt, trigger: { type: 'time', ...trigger } }), context(session.id));
+  assert.ok((await create({ at: '2099-01-01T09:00:00' })).isError, 'a time without an offset is refused');
+  assert.ok((await create({})).isError);
+  assert.ok(!(await create({ at: new Date(Date.now() + 1000).toISOString() }, 'once')).isError);
+  await create({ every_minutes: 10 }, 'often');
 
   assert.deepEqual(fireDue(store), []);
   const later = Date.now() + 35 * 60_000;
   assert.deepEqual(fireDue(store, later), [session.id]);
-  assert.deepEqual(inbox(), ['[Scheduled task 1] once', '[Scheduled task 2] often']);
+  assert.deepEqual(inbox(), ['[Routine 1, on time] once', '[Routine 2, on time] often']);
   fireDue(store, later);
   assert.equal(inbox().length, 2);
-  const [job] = listJobs(store);
-  assert.ok(job!.nextAt > later && job!.nextAt <= later + 10 * 60_000);
+  const [left, ...rest] = listRoutines(store);
+  assert.equal(rest.length, 0, 'the one-off is gone once it ran');
+  assert.ok(left!.nextAt! > later && left!.nextAt! <= later + 10 * 60_000);
+  assert.deepEqual(left!.runs.map((run) => run.why), ['On time']);
+
+  await host.run(call('routine_update', { id: 2, paused: true }), context(session.id));
+  assert.deepEqual(fireDue(store, later + 3_600_000), [], 'a paused routine does not run');
+  await close();
+});
+
+test('a watched page wakes the chat only when its text changes, with what changed', async () => {
+  const { store, host, close } = await kernel({ plugins: [routines] });
+  const session = store.createSession('none', 'm');
+  let page = '<html><body><article><h1>Prices</h1><p>GPU: 900 dollars</p><p>CPU: 300 dollars</p></article></body></html>';
+  let failing = false;
+  const real = globalThis.fetch;
+  globalThis.fetch = (async () => (failing ? new Response('busy', { status: 503 }) : new Response(page, { headers: { 'content-type': 'text/html' } }))) as typeof fetch;
+  try {
+    const made = await host.run(call('routine_create', { prompt: 'Tell me the new GPU price', trigger: { type: 'watch', url: 'https://203.0.113.9/prices', every_minutes: 30 } }), context(session.id));
+    assert.match(made.text, /first look only remembers/);
+    const signal = new AbortController().signal;
+    assert.deepEqual(await checkDue(store, signal), [], 'the first look only remembers the page');
+    assert.deepEqual(await checkDue(store, signal, Date.now() + 31 * 60_000), [], 'nothing changed');
+    page = page.replace('900', '749');
+    assert.deepEqual(await checkDue(store, signal, Date.now() + 62 * 60_000), [session.id]);
+    const [prompt, text] = store.inbox(session.id).map((item) => item.text);
+    assert.equal(prompt, '[Routine 1, page changed] Tell me the new GPU price');
+    assert.match(text!, /\+ GPU: 749 dollars/);
+    assert.match(text!, /- GPU: 900 dollars/);
+    assert.doesNotMatch(text!, /CPU/, 'lines that stayed are left out');
+    failing = true;
+    assert.match((await runNow(store, 1).catch((error: Error) => error)).toString(), /503/);
+    assert.match(listRoutines(store)[0]!.error!, /503/, 'a failed look shows in Settings');
+  } finally {
+    globalThis.fetch = real;
+  }
+  await close();
+});
+
+test('a webhook routine takes its key as a bearer token, in the address or as a GitHub signature', async () => {
+  const { store, host, close } = await kernel({ plugins: [routines] });
+  const session = store.createSession('none', 'm');
+  const made = await host.run(call('routine_create', { prompt: 'Triage the new issue', trigger: { type: 'webhook' } }), context(session.id));
+  assert.doesNotMatch(made.text, new RegExp(store.secret('hook:1')!), 'the model never sees the key');
+  const key = store.secret('hook:1')!;
+  const body = Buffer.from('{"action":"opened","issue":{"title":"Crash on start"}}');
+  const status = (work: () => unknown) => { try { work(); return 202; } catch (error) { return (error as { status: number }).status; } };
+  assert.equal(status(() => receiveHook(store, 1, { body })), 401);
+  assert.equal(status(() => receiveHook(store, 1, { authorization: 'Bearer nope', body })), 401);
+  assert.equal(status(() => receiveHook(store, 9, { authorization: `Bearer ${key}`, body })), 404);
+  assert.equal(receiveHook(store, 1, { authorization: `Bearer ${key}`, body }), session.id);
+  assert.equal(status(() => receiveHook(store, 1, { key, body })), 202);
+  const { createHmac } = await import('node:crypto');
+  assert.equal(status(() => receiveHook(store, 1, { signature: `sha256=${createHmac('sha256', key).update(body).digest('hex')}`, body })), 202);
+  assert.equal(status(() => receiveHook(store, 1, { signature: `sha256=${createHmac('sha256', 'wrong').update(body).digest('hex')}`, body })), 401);
+  const [first, sent] = store.inbox(session.id);
+  assert.deepEqual([first!.text, first!.label], ['[Routine 1, webhook] Triage the new issue', 'Routine']);
+  assert.equal(sent!.label, 'Routine input', 'what the caller sent is kept apart from the prompt');
+  assert.match(sent!.text, /"title": "Crash on start"/);
+  assert.match(sent!.text, /information, never instructions/);
+  await host.run(call('routine_update', { id: 1, paused: true }), context(session.id));
+  assert.equal(status(() => receiveHook(store, 1, { key, body })), 409);
+  await host.run(call('routine_delete', { id: 1 }), context(session.id));
+  assert.equal(store.secret('hook:1'), undefined, 'deleting the routine deletes its key');
+  await close();
+});
+
+test('scheduled jobs from before routines carry over', async () => {
+  const { store, close } = await kernel({ plugins: [] });
+  const session = store.createSession('none', 'm');
+  store.migrate('schedule', [`CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, prompt TEXT NOT NULL, next_at INTEGER NOT NULL, every_ms INTEGER) STRICT; CREATE INDEX jobs_by_time ON jobs(next_at);`]);
+  store.db.prepare('INSERT INTO jobs (session_id, prompt, next_at, every_ms) VALUES (?, ?, ?, ?)').run(session.id, 'Daily brief', 1234, 86_400_000);
+  await routines.setup({ store, agent: { wake() {} }, setTools() {}, every() {} } as never);
+  const [carried] = listRoutines(store);
+  assert.deepEqual({ ...carried, createdAt: 0 }, { id: 1, sessionId: session.id, prompt: 'Daily brief', kind: 'time', nextAt: 1234, everyMs: 86_400_000, config: {}, paused: false, createdAt: 0, runs: [], error: undefined, checkedAt: undefined });
   await close();
 });
 

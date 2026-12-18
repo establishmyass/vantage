@@ -339,4 +339,14 @@ export class Store {
   setSecret(key: string, value: string): void {
     this.db.prepare('INSERT OR REPLACE INTO secrets VALUES (?, ?)').run(key, this.#vault.seal(`secret:${key}`, value));
   }
+
+  deleteSecret(key: string): void {
+    this.db.prepare('DELETE FROM secrets WHERE key = ?').run(key);
+  }
+
+  /** The names of the secrets that start with `prefix`, without the prefix. */
+  secretNames(prefix: string): string[] {
+    return (this.db.prepare("SELECT key FROM secrets WHERE substr(key, 1, ?) = ? ORDER BY key").all(prefix.length, prefix) as { key: string }[])
+      .map(({ key }) => key.slice(prefix.length));
+  }
 }

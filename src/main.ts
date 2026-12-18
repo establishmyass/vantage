@@ -12,7 +12,7 @@ import { delegate } from './plugins/delegate.ts';
 import { McpPlugin } from './plugins/mcp.ts';
 import { Notifier, notifyTool } from './notify.ts';
 import { memory } from './plugins/memory.ts';
-import { schedule } from './plugins/schedule.ts';
+import { routines } from './plugins/routines.ts';
 import { shell } from './plugins/shell.ts';
 import { email } from './plugins/email.ts';
 import { skills } from './plugins/skills.ts';
@@ -41,7 +41,7 @@ const mcp = new McpPlugin();
 
 const notifier = new Notifier(store, config.origin);
 const services = { dataDir: config.dataDir, store, models, agent, permissions, tasks };
-for (const plugin of [control, memory, schedule, shell, web, email, skills, notifyTool(notifier), delegate(plugins), mcp]) await plugins.load(plugin, services, true);
+for (const plugin of [control, memory, routines, shell, web, email, skills, notifyTool(notifier), delegate(plugins), mcp]) await plugins.load(plugin, services, true);
 // Plugins baked into an image built on top of this one, then the user's own.
 await plugins.loadInstalled(join(import.meta.dirname, '../extensions'), services);
 await plugins.loadInstalled(join(config.dataDir, 'plugins'), services);

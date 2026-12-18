@@ -523,7 +523,7 @@ export class Agent {
   async #review(action: Action): Promise<{ allow: boolean; reason: string }> {
     const session = this.#store.session(action.sessionId)!;
     const asked = this.#history(session.id).flatMap((message) => (message.role === 'user' ? message.content : []))
-      .flatMap((block) => (block.type === 'text' || (block.type === 'context' && block.label === 'Scheduled task') ? [block.text] : []));
+      .flatMap((block) => (block.type === 'text' || (block.type === 'context' && block.label === 'Routine') ? [block.text] : []));
     const reply = readJson(await this.think({
       sessionId: session.id, connectionId: session.connectionId, model: session.model, system: JUDGE, tools: [], maxSteps: 0, signal: action.signal,
       prompt: `<what_the_person_asked>\n${asked.join('\n\n').slice(-6000)}\n</what_the_person_asked>\n\n<action by="${action.source}">\n${action.title}\n${clip(action.detail, 8000)}\n</action>`,
