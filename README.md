@@ -8,6 +8,7 @@ A personal AI agent that runs around the clock on your own server. You talk to i
 - **Plan usage in view.** How much of each 5-hour, daily and weekly limit is used and how much is left, with reset times, as each plan reports them.
 - **Locked down.** Signing in takes the access token and a code from an authenticator app, and guessing gets slower with every miss. The installer turns on a firewall that lets in SSH and the web only.
 - **Routines.** Standing work that starts on a schedule, when a web page changes, when mail arrives, or when another service calls its address. Quiet checks cost no model call.
+- **Workflows.** A chore the bot did once runs again without a model: the same steps every time, at no cost, by hand or from a routine.
 - **A browser you can watch.** One Chromium that keeps its logins. Watch the bot work, take over for a sign-in, a code or a CAPTCHA, and hand it back.
 - **Your apps.** Linear, Notion, Sentry, Vercel, Supabase or any MCP server, with a Sign in button for apps that ask. Web search and reading, one mailbox, GitHub, Stripe, and stock trading through Alpaca (play money until you switch).
 - **From anywhere.** The web app installs on a phone. Telegram works like the app, with buttons for every question. Speak instead of typing, in either.
@@ -141,6 +142,12 @@ curl -X POST https://your.domain/hooks/7 -H "Authorization: Bearer <key>" -d '{"
 ```
 
 The key also works as `?key=`, or as a GitHub webhook secret. What a page, mail or caller sends reaches the chat apart from your prompt, so Approve for me never mistakes it for your wish.
+
+### Workflows
+
+Once the bot has done a chore you will want again, ask it to save it as a workflow. It keeps the exact steps it took, and turns what changes from run to run, such as a name or a date, into blanks to fill in. A workflow runs step by step with no model, so it costs nothing and goes the same way every time.
+
+Ask the bot to run one, have a routine run one ("run the backup workflow every night at 2"), or run one under Settings, Routines, Workflows, where you can also see its steps and delete it. Each step asks for permission like any other action. When a step fails during a routine, the chat wakes with what went wrong so the bot can finish the job, and you get an alert. Passwords and keys stay as their names, so a workflow never holds one.
 
 ## Add your own tools
 

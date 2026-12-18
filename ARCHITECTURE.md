@@ -165,12 +165,15 @@ The built-in plugins, beyond the loop's own tools:
 | `email` | `email_list`, `email_read`, `email_send`, `email_update` | Sending and changing mail |
 | `skills` | `skill`, `skill_save` | No. A skill is text the bot reads, and saving one is how it learns |
 | `notify` | `notify_user` | No. It goes through the channels the user set up, at most once in two minutes per chat |
-| `routines` | `routine_create`, `routine_list`, `routine_update`, `routine_delete` | No. A routine only puts a prompt in the chat it belongs to, and each run asks like any other |
+| `routines` | `routine_create`, `routine_list`, `routine_update`, `routine_delete` | No. A routine only puts a prompt in the chat it belongs to, or starts a workflow, and each run asks like any other |
+| `workflows` | `workflow_save`, `workflow_list`, `workflow_run` | Each step asks for itself, like any call |
 | `secrets` | `secret_request`, `secret_list` | No. A request shows a masked field, and the bot learns only that it was saved |
 | `computer` | `browser_handoff` | No. It gives the browser to the user and waits |
 | `telegram` | None. It carries the chat to Telegram and back | |
 
 **Routines.** A routine is a prompt and what starts it: a time, a changed page, new mail, or a call to `/hooks/<id>`. Vantage checks pages and the inbox itself, so a quiet check costs no model call. What a page, mail or caller sent enters the chat as context next to the prompt, never as the user's words, so the reviewer does not take it for the user's wish. A webhook's key is a bearer token, `?key=`, or a GitHub signature of the body, compared in constant time. The model never sees it.
+
+**Workflows.** `workflow_save` names tool calls by their ids, and Vantage copies their input from the stored transcript, so nothing is retyped and nothing is made up. Only calls that succeeded and that used one of Vantage's own tools can be steps. Each literal value the bot names becomes `{{param}}` everywhere it appears, longest first. `{{secret:NAME}}` is left as it is, and a secret's value typed out in a call is saved as its name. `workflow_run` fills in the arguments and hands each step to `PluginHost.run`, so it passes the same guards and the same `Permissions.allow` as any call, with "Workflow" as the one asking. Steps wait for each other however long they take, and the first failure ends the run. A routine that runs a workflow puts it in `workflow_queue` in the same transaction that records the run, and the plugin starts it within a second. Its chat is not woken unless a step fails. Then the chat gets what happened, apart from the routine's own words as with a webhook's body, and the user gets an alert. A run cut off by a restart is reported the same way, never run again, since some of its steps may have taken effect.
 
 **The browser.** One Chromium runs as the MCP user, with a profile in that user's home, so logins last. It listens for DevTools on the loopback address only, and the browser add-on connects to it there. The app's view is a screencast of JPEG frames over server-sent events. Clicks, scrolls and keys go back as DevTools input events, and only while the user holds the browser. Chromium is closed over DevTools before it is killed, so its cookies reach the disk, and it starts again on the next call after a crash.
 
@@ -217,4 +220,8 @@ The agent does have open internet access and can use whatever you put in its wor
 - **Telegram shows no tables.** Its HTML has none, so they come through as plain text.
 - **No speech out.** Replies are text, in the app and in Telegram.
 - **Rollback restores the program, not the database.** Migrations only add, so the previous version can still read it. Keep it that way.
+- **Workflow parameters are text.** A number or a true/false in a step stays as it was saved.
+- **A routine's workflow does not see what started it.** A changed page, new mail or a webhook's body reach prompt routines only.
+- **In Approve for me, the model checks each workflow step that needs permission**, so such a run is not free.
+- **Only an agent's calls of Vantage's tools can be saved as steps.** Its own tools, such as Claude Code's, run inside the agent.
 - **`node:sqlite` is a release candidate** in Node 26. It sits behind `store.ts`, so it can be replaced in one place.

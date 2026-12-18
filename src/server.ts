@@ -557,7 +557,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
           authorization: header('authorization'), signature: header('x-hub-signature-256'),
           key: url.searchParams.get('key') ?? undefined, body: await readBody(request, MAX_HOOK_BODY),
         });
-        agent.wake(sessionId);
+        if (sessionId) agent.wake(sessionId);
       } catch (error) {
         throw new HttpError((error as { status?: number }).status ?? 500, errorText(error));
       }
