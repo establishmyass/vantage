@@ -5,7 +5,7 @@ import { telegramCall, type Notifier } from './notify.ts';
 import type { Approval } from './permissions.ts';
 import type { Plugin } from './plugins.ts';
 import type { ImageBlock } from './types.ts';
-import { transcribe } from './voice.ts';
+import { speakMessage, speechSetup, SPOKEN, transcribe } from './voice.ts';
 
 /**
  * Talk to the bot from Telegram. Messages from the paired account go to one chat, which /new replaces, and the bot's
@@ -75,6 +75,13 @@ export const telegram = (notifier: Notifier, origin: string): Plugin => ({
       return created.id;
     };
 
+    // After a voice note, the reply the bot ends on comes as a voice note too. One send after another keeps them in order.
+    let voiced: { reply?: number } | undefined;
+    let outbox: Promise<unknown> = Promise.resolve();
+    const later = (work: () => Promise<unknown>) => {
+      outbox = outbox.then(work).catch((error) => log('warn', 'telegram.reply_failed', { error: errorText(error) }));
+    };
+
     // Replies go back as they come. Files the bot links to go as files, since a link needs a signed-in browser.
     agent.events.on('session', (sessionId, event) => {
       if (!config()?.chatId || sessionId !== store.setting('telegram_session')) return;
@@ -83,10 +90,16 @@ export const telegram = (notifier: Notifier, origin: string): Plugin => ({
         const show = () => void call('sendChatAction', { chat_id: config()?.chatId, action: 'typing' }).catch(() => {});
         if (event.running) typing = setInterval(show, 4500);
         if (event.running) show();
+        const spoken = !event.running && voiced?.reply;
+        if (spoken) {
+          voiced = undefined;
+          later(() => speak(spoken).catch((error) => send(`No voice note this time. ${errorText(error)}`)));
+        }
       }
       if (event.type !== 'message' || event.message.message.role !== 'assistant') return;
       const text = event.message.message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n\n').trim();
-      if (text) void reply(text).catch((error) => log('warn', 'telegram.reply_failed', { error: errorText(error) }));
+      if (text) later(() => reply(text));
+      if (text && voiced) voiced.reply = event.message.id;
     });
     const reply = async (text: string) => {
       for (const piece of pieces(text)) await send(telegramHtml(piece), { parse_mode: 'HTML' }).catch(() => send(piece));
@@ -98,6 +111,14 @@ export const telegram = (notifier: Notifier, origin: string): Plugin => ({
         const response = await fetch(`${notifier.telegramApi}/bot${config()!.token}/sendDocument`, { method: 'POST', body: form, signal: closed.signal });
         if (!response.ok) log('warn', 'telegram.file_failed', { status: response.status });
       }
+    };
+
+    const speak = async (messageId: number) => {
+      const form = new FormData();
+      form.set('chat_id', String(config()!.chatId));
+      form.set('voice', new Blob([new Uint8Array(await speakMessage(store, messageId, 'opus'))], { type: SPOKEN.opus }), 'reply.ogg');
+      const response = await fetch(`${notifier.telegramApi}/bot${config()!.token}/sendVoice`, { method: 'POST', body: form, signal: AbortSignal.any([closed.signal, AbortSignal.timeout(120_000)]) });
+      if (!response.ok) log('warn', 'telegram.voice_failed', { status: response.status });
     };
 
     // Each button stands for one answer to one question. The numbers start again after a restart, as do the questions.
@@ -190,6 +211,7 @@ export const telegram = (notifier: Notifier, origin: string): Plugin => ({
       const files = [];
       if (message.photo?.length) files.push(await download(message.photo.at(-1)!.file_id, `telegram-${message.message_id}.jpg`));
       if (message.document) files.push(await download(message.document.file_id, message.document.file_name ?? `telegram-${message.message_id}`));
+      voiced = message.voice && speechSetup(store) ? {} : undefined;
       if (text || files.length) agent.send(chat(), text, files);
     };
 
