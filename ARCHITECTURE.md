@@ -197,7 +197,7 @@ The built-in plugins, beyond the loop's own tools:
 
 **Apps that need a sign-in.** For a remote MCP server that answers 401, Vantage follows the MCP authorization spec: it finds the app's sign-in server, registers itself there (Dynamic Client Registration), and sends the user to sign in with PKCE. A server that lets no app register itself gets the client the user registered there by hand, named in the server's `oauth` entry with its secret, which may be a `{{secret:NAME}}`. The tokens are sealed in the vault for that server and address. The app sends the browser back to `/connectors/callback`. That page needs no session, because the cookie is SameSite=Strict and does not come along on a trip from another site. A one-time `state` stands in for it, compared in constant time.
 
-Add-ons are entries in the MCP configuration and nothing more. Removing one removes its entry. The trading add-on starts with `ALPACA_PAPER_TRADE=true`. Python servers run through `uvx`, which fetches them on first use into the MCP user's home.
+Add-ons are entries in the MCP configuration and nothing more. Removing one removes its entry. The trading add-on starts with `ALPACA_PAPER_TRADE=true`. Python servers run through `uvx`, which fetches them on first use into the server's own home.
 
 ## Isolation
 
@@ -212,7 +212,7 @@ Then inside:
 
 1. The container runs under a server user with no login and no privileges.
 2. Its root filesystem is read-only. All capabilities are dropped except the four needed to start and stop tools as other users.
-3. Inside, the shell, the MCP servers, the vendors' agents and the browser run as four separate users. None can read the database, the secrets or another user's home folder. The four agents share one user, so they can read each other's sign-ins. They share `/data/workspace`.
+3. Inside, the shell, the vendors' agents and the browser each run as a user of their own, and so does each MCP server, with an id kept for its name from 3000 up. None can read the database, the secrets, another user's home folder, or another's environment, where an MCP server keeps its keys. The four agents share one user, so they can read each other's sign-ins. They share `/data/workspace`.
 4. Vantage's port is open on the server's loopback address only. The internet reaches it through Caddy, over HTTPS, and everything but the sign-in page needs a signed-in browser.
 5. Caddy runs in its own container, with no access to Vantage's data or secrets. Of the server's loopback ports, its network reaches Vantage's only.
 6. Passwords and tokens for alerts are stored encrypted, like API keys, and never sent back to the browser. Only the webhook's host is shown.
@@ -236,7 +236,6 @@ The agent does have open internet access and can use whatever you put in its wor
 - **No automatic backup.** See the README for a manual one.
 - **Memory search matches words, not meaning.** Embeddings are the next step once there are enough notes for that to matter.
 - **Schedules are intervals**, not calendar rules. A daily task drifts by an hour when the clocks change.
-- **MCP servers share one user.** Any MCP server you add could read another's environment, the browser add-on's address included, and drive the browser as that add-on can. It cannot read the browser's profile or logins. Add only servers you trust.
 - **On a phone the browser shows at desktop width.** It scrolls sideways.
 - **Some CAPTCHAs still go to the user.** hCaptcha, which none of the three services lists any more, reCAPTCHA Enterprise, Cloudflare's full-page check, and widgets inside another site's frame. reCAPTCHA v3 is solved without the page's action name and at a score of 0.7, which a strict site may turn down.
 - **Sign-in codes are time-based only.** Counter-based (HOTP) keys and Steam's codes do not work.

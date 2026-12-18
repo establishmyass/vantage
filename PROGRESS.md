@@ -18,13 +18,14 @@ Last updated 2026-12-18. The design and its reasons are in [ARCHITECTURE.md](ARC
 | Web search and reading, one mailbox, skills, alerts from the bot | Built and tested. Each ran on a live server with a local model |
 | Add-ons: browser, Alpaca trading, Stripe, GitHub | Built. Browser and trading ran on a live server. Stripe and GitHub only as configuration |
 | Sign-in with the access token and a code from an authenticator app, recovery codes, slower guessing | Built and tested |
+| Each MCP server as a user of its own, so none reads another's keys | Built and tested, with the real browser add-on in the production image |
 | Alerts by email, webhook and text message | Built and tested. Text messages with a stand-in for Twilio only |
 | One-line installer, setup questions, Caddy with HTTPS, rollback | Built. Run on Ubuntu 26.04 |
 | Firewall, kernel network settings and automatic security updates from the installer | Built. Run on Ubuntu 26.04 |
 | Routines started by a schedule, a changed page, new mail or a webhook | Built and tested. Webhook keys as a bearer token, `?key=` and a GitHub signature |
 | Files and pictures in a chat, and downloads of what the bot makes | Built and tested. Checked in Chromium |
 | Secrets the bot uses without seeing them | Built and tested |
-| One browser that keeps its logins, a live view, take over and hand back. It opens no port, so the bot's shell cannot drive it | Built and tested against real Chromium in the production image. Checked in the app at desktop and phone size |
+| One browser that keeps its logins, a live view, take over and hand back. It opens no port and runs as a user of its own, so neither the bot's shell nor an MCP server can reach it except through the add-on | Built and tested against real Chromium in the production image. Checked in the app at desktop and phone size |
 | The bot signs in by itself: saved passwords, codes from an authenticator key, and reCAPTCHA v2, v3 and Turnstile through 2Captcha, CapSolver or Anti-Captcha | Built. Tested against real Chromium with stand-in CAPTCHA pages and a stand-in solving service |
 | Apps that need a sign-in: Linear, Notion, Sentry, Vercel, Supabase, or any by address, also those that want a client registered by hand | Built. Tested against stand-in sign-in servers only |
 | Telegram, Slack and Discord: chat, pictures, files, voice, cards with buttons, alerts | Built. Tested against stand-ins for each app's API only |
@@ -111,6 +112,5 @@ The general-purpose platform comes first. Work on making money waits until it is
 
 1. Run the model-driven parts of this round against a real model once the GPU is free: rules, workflows, bots asking bots, and CAPTCHAs.
 2. Sign in to each plan once, and check the usage display against the vendor's own.
-3. Give each MCP server a user of its own. Today they share one, so one could drive the browser through the add-on's address. The browser itself already runs apart.
 
 Not planned: a smaller image that fetches Chromium on first use. The browser is part of the core, so nearly every install would fetch it anyway, and a download at first use is one more way for it to fail.

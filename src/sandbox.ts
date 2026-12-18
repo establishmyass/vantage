@@ -5,23 +5,27 @@ import { join } from 'node:path';
 /**
  * Inside the container the kernel runs as root (an unprivileged user on the host) and everything the agent starts
  * runs as one of these users. They cannot read the kernel's database, its secrets, or each other's home folders.
- * Chromium has a user of its own, so no MCP server can read its logins. The ids match the users created in
- * deploy/Containerfile.
+ * Chromium has a user of its own, so no MCP server can read its logins, and so does each MCP server, from
+ * SERVER_IDS up, so none can read another's keys. The fixed ids match the users created in deploy/Containerfile.
  */
 export const USERS = { agent: 2001, mcp: 2002, delegate: 2003, browser: 2004 } as const;
+export const SERVER_IDS = 3000;
 const WORK_GROUP = 2000;
 export type User = keyof typeof USERS;
+/** Who a child process runs as: one of the fixed users, or one made for it, with a home of that name. */
+export type Account = User | { name: string; uid: number };
 
 const isolated = process.getuid?.() === 0;
 
+const make = (path: string, mode: number, owner?: number) => {
+  if (existsSync(path)) return;
+  mkdirSync(path, { recursive: true });
+  chmodSync(path, mode);
+  if (isolated && owner !== undefined) chownSync(path, owner, WORK_GROUP);
+};
+
 /** Creates each user's home and the shared workspace. Folders that exist are left alone. */
 export function prepareFolders(dataDir: string): void {
-  const make = (path: string, mode: number, owner?: number) => {
-    if (existsSync(path)) return;
-    mkdirSync(path, { recursive: true });
-    chmodSync(path, mode);
-    if (isolated && owner !== undefined) chownSync(path, owner, WORK_GROUP);
-  };
   make(join(dataDir, 'private'), 0o700);
   make(join(dataDir, 'plugins'), 0o755);
   make(join(dataDir, 'home'), 0o755);
@@ -61,13 +65,14 @@ export function moveHome(dataDir: string, from: User, name: string, to: User, ne
 
 export type Launch = { file: string; args: string[]; env: Record<string, string>; cwd: string };
 
-/** How to start `command` as `user`, sharing the workspace and inheriting nothing from the kernel's environment. */
-export function launch(dataDir: string, user: User, command: string[], extraEnv: Record<string, string> = {}): Launch {
+/** How to start `command` as `who`, sharing the workspace and inheriting nothing from the kernel's environment. */
+export function launch(dataDir: string, who: Account, command: string[], extraEnv: Record<string, string> = {}): Launch {
   if (!isolated && process.env.VANTAGE_UNSANDBOXED !== '1') {
     throw new Error('Commands only run inside the Vantage container, where they are isolated from the host. To run them as your own user anyway, set VANTAGE_UNSANDBOXED=1.');
   }
-  const home = join(dataDir, 'home', user);
-  const drop = isolated ? ['setpriv', `--reuid=${USERS[user]}`, `--regid=${WORK_GROUP}`, '--clear-groups', '--no-new-privs'] : [];
+  const [uid, home] = typeof who === 'string' ? [USERS[who], join(dataDir, 'home', who)] : [who.uid, join(dataDir, 'home', who.name)];
+  if (typeof who !== 'string') make(home, 0o700, uid);
+  const drop = isolated ? ['setpriv', `--reuid=${uid}`, `--regid=${WORK_GROUP}`, '--clear-groups', '--no-new-privs'] : [];
   // The kernel itself is not allowed into the workspace, so the switch of user has to come before the switch of folder.
   const enter = ['sh', '-c', 'umask 002; cd "$0" && exec "$@"', join(dataDir, 'workspace')];
   const [file, ...args] = [...drop, ...enter, ...command] as [string, ...string[]];

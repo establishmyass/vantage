@@ -7,7 +7,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { BROWSER_ENDPOINT, type Browser } from '../browser.ts';
 import { errorText, log } from '../log.ts';
 import type { Plugin, PluginContext } from '../plugins.ts';
-import { launch } from '../sandbox.ts';
+import { launch, SERVER_IDS, type Account } from '../sandbox.ts';
 import type { Store } from '../store.ts';
 import type { Tool } from '../types.ts';
 
@@ -135,6 +135,8 @@ export class McpPlugin implements Plugin {
 
   async setup(context: PluginContext): Promise<void> {
     this.#context = context;
+    // The user each server runs as. A name keeps its id, so its home and what it cached there stay its own.
+    context.store.migrate('mcp', ['CREATE TABLE mcp_users (name TEXT PRIMARY KEY, uid INTEGER NOT NULL UNIQUE) STRICT']);
     context.onClose(async () => {
       this.#closed = true;
       await this.#disconnect();
@@ -227,7 +229,7 @@ export class McpPlugin implements Plugin {
       this.#publish();
     };
     try {
-      await client.connect(await this.#transport(server), { timeout: CONNECT_TIMEOUT_MS });
+      await client.connect(await this.#transport(name, server), { timeout: CONNECT_TIMEOUT_MS });
       const { tools } = await client.listTools(undefined, { timeout: CONNECT_TIMEOUT_MS });
       if (this.#closed || this.#servers.get(name) !== server) throw new Error('No longer configured.');
       server.tools = tools.map((tool) => ({
@@ -252,7 +254,18 @@ export class McpPlugin implements Plugin {
   }
 
   /** Settings may name the user's secrets as {{secret:NAME}}, so keys need not be pasted into them, and the shared browser as {{browser}}. */
-  async #transport({ config, login }: Server) {
+  #account(name: string): Account {
+    const { db } = this.#context.store;
+    let row = db.prepare('SELECT uid FROM mcp_users WHERE name = ?').get(name) as { uid: number } | undefined;
+    if (!row) {
+      const { top } = db.prepare('SELECT max(uid) AS top FROM mcp_users').get() as { top: number | null };
+      row = { uid: (top ?? SERVER_IDS - 1) + 1 };
+      db.prepare('INSERT INTO mcp_users (name, uid) VALUES (?, ?)').run(name, row.uid);
+    }
+    return { name: `mcp-${name}`, uid: row.uid };
+  }
+
+  async #transport(name: string, { config, login }: Server) {
     const { secrets } = this.#context;
     if ('url' in config) return new StreamableHTTPClientTransport(new URL(config.url), { requestInit: { headers: secrets.fill(config.headers ?? {}) }, authProvider: login });
     const filled = secrets.fill(config.env ?? {});
@@ -261,7 +274,7 @@ export class McpPlugin implements Plugin {
       if (!this.#browser) throw new Error('There is no shared browser here.');
       filled[key] = await this.#browser.endpoint();
     }
-    const { file, args, env, cwd } = launch(this.#context.dataDir, 'mcp', [config.command, ...secrets.fill(config.args ?? [])], filled);
+    const { file, args, env, cwd } = launch(this.#context.dataDir, this.#account(name), [config.command, ...secrets.fill(config.args ?? [])], filled);
     return new StdioClientTransport({ command: file, args, env, cwd, stderr: 'ignore' });
   }
 

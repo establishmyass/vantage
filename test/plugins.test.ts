@@ -9,7 +9,7 @@ import { shell } from '../src/plugins/shell.ts';
 import { secretTools } from '../src/secrets.ts';
 import { Browser, browserTools } from '../src/browser.ts';
 import type { Tool } from '../src/types.ts';
-import { launch, moveHome, prepareFolders, run, USERS, type User } from '../src/sandbox.ts';
+import { launch, moveHome, prepareFolders, run, SERVER_IDS, USERS, type User } from '../src/sandbox.ts';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { echo, fakeModel, kernel, openStore, tempDir } from './support.ts';
@@ -246,22 +246,29 @@ test('MCP servers run isolated, keep their own secrets, and reconnect', isolated
   await mcp.configure(JSON.stringify({ mcpServers: {
     demo: { command: 'node', args: [join(import.meta.dirname, 'mcp-server.ts')], env: { DEMO_SECRET: 'only-for-mcp' } },
     broken: { command: 'no-such-program' },
+    other: { command: 'node', args: [join(import.meta.dirname, 'mcp-server.ts')] },
   } }));
   const status = Object.fromEntries(mcp.status().map((server) => [server.name, server]));
   assert.equal(status.demo!.connected, true, status.demo!.error);
   assert.equal(status.broken!.connected, false);
   assert.ok(status.broken!.error);
-  assert.equal((await host.run(call('demo__whoami', { greeting: 'hey' }), context())).text, 'hey 2002 only-for-mcp');
+  const demoId = Number((await host.run(call('demo__whoami', { greeting: 'hey' }), context())).text.split(' ')[1]);
+  assert.equal((await host.run(call('demo__whoami', { greeting: 'hey' }), context())).text, `hey ${demoId} only-for-mcp`);
+  const otherId = Number((await host.run(call('other__whoami', { greeting: 'hey' }), context())).text.split(' ')[1]);
+  assert.ok(demoId >= SERVER_IDS && otherId >= SERVER_IDS && otherId !== demoId, 'each server has a user of its own');
+  assert.equal((await host.run(call('demo__peek', { needle: 'only-for-mcp' }), context())).text, 'seen', 'a server reads its own environment');
+  assert.equal((await host.run(call('other__peek', { needle: 'only-for-mcp' }), context())).text, 'unseen', 'and not another server’s');
   assert.ok((await host.run(call('demo__fail', {}), context())).isError);
   const spy = await host.run(call('shell', { command: 'for p in /proc/[0-9]*; do cat $p/environ; done 2>/dev/null | tr "\\0" "\\n"' }), context());
   assert.doesNotMatch(spy.text, /only-for-mcp/);
 
   await host.run(call('demo__quit', {}), context());
-  for (let wait = 0; wait < 100 && mcp.status()[0]!.connected; wait++) await new Promise((resolve) => setTimeout(resolve, 20));
-  assert.equal(mcp.status()[0]!.connected, false);
+  const demo = () => mcp.status().find((server) => server.name === 'demo')!;
+  for (let wait = 0; wait < 100 && demo().connected; wait++) await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(demo().connected, false);
   assert.match((await host.run(call('demo__whoami', { greeting: 'x' }), context())).text, /no tool named/);
   await mcp.configure(mcp.config());
-  assert.equal(mcp.status()[0]!.connected, true);
+  assert.equal(demo().connected, true);
   await close();
 });
 
@@ -302,7 +309,7 @@ test('secrets are filled in as a tool runs, hidden in what it returns, and asked
   assert.equal((await host.run(call('secret_list', {}), context(session.id))).text, '{{secret:GITHUB_TOKEN}}\n{{secret:STRIPE_KEY}}');
 
   await mcp.configure(JSON.stringify({ mcpServers: { demo: { command: 'node', args: [join(import.meta.dirname, 'mcp-server.ts')], env: { DEMO_SECRET: '{{secret:GITHUB_TOKEN}}' } } } }));
-  assert.equal((await host.run(call('demo__whoami', { greeting: 'hey' }), context(session.id))).text, 'hey 2002 {{secret:GITHUB_TOKEN}}', 'add-on settings can name a secret');
+  assert.equal((await host.run(call('demo__whoami', { greeting: 'hey' }), context(session.id))).text, `hey ${SERVER_IDS} {{secret:GITHUB_TOKEN}}`, 'add-on settings can name a secret');
   await close();
 });
 
