@@ -633,8 +633,9 @@ function renderSessions() {
       await act(() => api('DELETE', `/sessions/${session.id}`));
       if (session.id === current) location.hash = '';
     };
-    const owner = many && state.bots.find((bot) => bot.id === session.botId);
-    const link = el('a', { href: `#/c/${session.id}`, title: session.title }, owner && el('span', { className: 'soft', textContent: `${owner.name} · ` }), session.title);
+    // Chats of the first bot are the usual case, so only the others carry a name.
+    const owner = many && session.botId !== state.bots[0]?.id && state.bots.find((bot) => bot.id === session.botId);
+    const link = el('a', { href: `#/c/${session.id}`, title: session.title }, owner && el('span', { className: 'who', textContent: owner.name }), session.title);
     if (session.id === current) link.setAttribute('aria-current', 'page');
     const needed = approvals.some((item) => item.sessionId === session.id);
     if (needed) link.append(el('span', { className: 'hidden-text', textContent: ' (waiting for you)' }));
@@ -1312,7 +1313,7 @@ async function botsPane() {
   };
 
   return [
-    el('p', { textContent: 'Each bot has its own name, character, instructions, model, permissions, tools and memory. What they learn about you, they share. Bots can hand work to each other. Telegram and new chats go to the first one, unless you pick another.' }),
+    el('p', { textContent: 'Each bot has its own name, character, instructions, model, permissions, tools and memory. What they learn about you, they share. Bots can hand work to each other. New chats go to the first one unless you pick another, and Telegram, Slack and Discord always do.' }),
     el('section', {},
       ...state.bots.map((bot, index) => el('details', { className: 'channel', open: shown?.key === bot.id },
         el('summary', {}, icon('chevron'), bot.name, index === 0 && el('span', { className: 'badge on', textContent: 'First' })), editor(bot))),
@@ -1471,7 +1472,7 @@ async function accountPane() {
       ...removable(passkeys, (key) => [key.name, `Added ${when(key.createdAt)}${key.usedAt ? `, last used ${when(key.usedAt)}` : ''}`], 'Remove', '/passkeys', 'None yet.'),
       passkeysWork && addPasskey),
     el('section', { className: 'group' }, el('h3', { textContent: 'This browser' }), el('p', { textContent: 'Stays signed in for 30 days.' }), el('div', { className: 'actions' }, signOut), error),
-  ];
+  ].filter(Boolean);
 }
 
 /** A list whose rows can each be removed. */

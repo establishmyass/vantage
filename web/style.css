@@ -64,7 +64,7 @@ svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; s
 .soft { color: var(--soft); }
 .error { color: var(--danger); }
 .error:empty { display: none; }
-code { font: .86em var(--mono); background: var(--control); padding: 1px 5px; border-radius: 5px; overflow-wrap: anywhere; }
+code { font: .86em var(--mono); font-variant-ligatures: none; background: var(--control); padding: 1px 5px; border-radius: 5px; overflow-wrap: anywhere; }
 
 input:not([type=radio], [type=checkbox]), select, textarea {
   width: 100%; padding: 8px 11px; border: 1px solid var(--edge); border-radius: 8px; background: var(--raised);
@@ -129,6 +129,7 @@ time { font-variant-numeric: tabular-nums; }
 .sidebar li:is(.running, .needed) > a::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-right: 8px; border-radius: 50%; background: var(--soft); vertical-align: 2px; }
 .sidebar li.running > a::before { animation: pulse 1.6s ease-in-out infinite; }
 .sidebar li.needed > a::before { background: var(--accent-fill); }
+.sidebar li .who { color: var(--soft); margin-right: 6px; }
 .plan { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .plan :is(progress, .reset) { grid-column: 1 / -1; }
 .plan .reset { font-size: 12px; margin-top: -2px; }
