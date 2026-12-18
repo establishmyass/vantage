@@ -176,6 +176,11 @@ test('an add-on becomes an ordinary MCP entry, and its keys never reach the page
   const crm = parseMcpConfig(addConnector(config, 'crm', ' https://mcp.example.com/mcp'.trim()));
   assert.deepEqual(crm.crm, { url: 'https://mcp.example.com/mcp' });
   assert.deepEqual(crm.stripe, servers.stripe, 'the others stay as they were');
+  assert.deepEqual(parseMcpConfig(addConnector(config, 'crm', 'https://mcp.example.com/mcp', 'app-id', 'app-secret')).crm,
+    { url: 'https://mcp.example.com/mcp', oauth: { clientId: 'app-id', clientSecret: 'app-secret' } }, 'an app registered by hand');
+  assert.deepEqual(parseMcpConfig(addConnector(config, 'crm', 'https://mcp.example.com/mcp', 'app-id')).crm, { url: 'https://mcp.example.com/mcp', oauth: { clientId: 'app-id' } });
+  assert.throws(() => addConnector(config, 'crm', 'https://mcp.example.com/mcp', '', 'app-secret'), /goes with a client ID/);
+  assert.throws(() => parseMcpConfig('{"mcpServers":{"crm":{"url":"https://mcp.example.com/mcp","oauth":{"clientSecret":"x"}}}}'), /"clientId"/);
   assert.throws(() => addConnector(config, 'crm', 'http://mcp.example.com/mcp'), /https:\/\//);
   assert.throws(() => addConnector(config, 'crm', 'not an address'), /https:\/\//);
   assert.throws(() => addConnector(config, 'stripe', 'https://mcp.example.com/mcp'), /already one named "stripe"/);

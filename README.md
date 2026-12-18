@@ -161,7 +161,7 @@ Under Settings, Tools.
 - **Email**: one mailbox over IMAP and SMTP. Reading and searching run freely. Sending, moving and marking mail ask first unless the chat has full access. Many providers want an app password here.
 - **Add-ons**, each a form instead of JSON:
   - **Browser**: [Playwright MCP](https://github.com/microsoft/playwright-mcp), joined to one Chromium that keeps its logins between tasks. The Browser button shows it live. Take control to click, type or sign in, then hand it back. While you hold it, the bot waits. It signs in by itself with your secrets, and hands the browser to you for a passkey, a code that only reaches your phone, or a CAPTCHA it cannot solve.
-  - **Linear, Notion, Sentry, Vercel and Supabase**, through each maker's own MCP server. Press Sign in, approve Vantage on the app's page, and it connects. Add any other app by its `https://` address under Other apps.
+  - **Linear, Notion, Sentry, Vercel and Supabase**, through each maker's own MCP server. Press Sign in, approve Vantage on the app's page, and it connects. Add any other app by its `https://` address under Other apps. A few apps want Vantage registered with them first: register it there as an OAuth app, with `https://<your address>/connectors/callback` as its return address, and fill in the client ID and secret it gives you.
   - **Stock trading**: [Alpaca's MCP server](https://github.com/alpacahq/alpaca-mcp-server). It trades with play money. To trade real money, set `ALPACA_PAPER_TRADE` to `false` in the MCP configuration, knowing what that means.
   - **Payments**: [Stripe's MCP server](https://docs.stripe.com/mcp), with a restricted key.
   - **GitHub**: [GitHub's MCP server](https://github.com/github/github-mcp-server), with a personal access token.

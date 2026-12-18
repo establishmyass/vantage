@@ -83,11 +83,13 @@ export function addAddon(json: string, id: string, values: Record<string, unknow
 }
 
 /** An app's MCP address, added by hand. If the app asks for a sign-in, Settings offers one once it connects. */
-export function addConnector(json: string, name: string, address: string): string {
+export function addConnector(json: string, name: string, address: string, clientId = '', clientSecret = ''): string {
   const servers = parseMcpConfig(json);
   if (name in servers) throw new Error(`There is already one named "${name}".`);
   if (!URL.canParse(address) || new URL(address).protocol !== 'https:') throw new Error('Enter the app’s MCP address, starting with https://.');
-  const config = JSON.stringify({ mcpServers: { ...servers, [name]: { url: new URL(address).href } } }, null, 2);
+  if (clientSecret && !clientId) throw new Error('A client secret goes with a client ID.');
+  const oauth = clientId ? { clientId, ...(clientSecret ? { clientSecret } : {}) } : undefined;
+  const config = JSON.stringify({ mcpServers: { ...servers, [name]: { url: new URL(address).href, ...(oauth ? { oauth } : {}) } } }, null, 2);
   parseMcpConfig(config);
   return config;
 }

@@ -340,8 +340,11 @@ test('while the user holds the browser the bot waits, and it can hand the browse
   await close();
 });
 
-/** An app that needs a sign-in: OAuth with self-registration and PKCE, in front of an MCP server with one tool. */
-async function appWithSignIn() {
+/**
+ * An app that needs a sign-in: OAuth with self-registration and PKCE, in front of an MCP server with one tool. Given a
+ * `client`, it lets no app register itself, and takes only that client, with its secret, as a user would register it.
+ */
+async function appWithSignIn(client?: { id: string; secret: string }) {
   const { createHash, randomUUID } = await import('node:crypto');
   const { McpServer, createMcpHandler } = await import('@modelcontextprotocol/server');
   const { z } = await import('zod');
@@ -360,11 +363,13 @@ async function appWithSignIn() {
     const send = (status: number, value: object) => response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(value));
     if (url.pathname === '/.well-known/oauth-protected-resource/mcp') return send(200, { resource: `${base}/mcp`, authorization_servers: [base] });
     if (url.pathname === '/.well-known/oauth-authorization-server') {
-      return send(200, { issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, registration_endpoint: `${base}/register`,
-        response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'], token_endpoint_auth_methods_supported: ['none'] });
+      return send(200, { issuer: base, authorization_endpoint: `${base}/authorize`, token_endpoint: `${base}/token`, ...(client ? {} : { registration_endpoint: `${base}/register` }),
+        response_types_supported: ['code'], grant_types_supported: ['authorization_code', 'refresh_token'], code_challenge_methods_supported: ['S256'],
+        token_endpoint_auth_methods_supported: client ? ['client_secret_basic'] : ['none'] });
     }
-    if (url.pathname === '/register') return send(201, { ...JSON.parse(body), client_id: 'vantage-client' });
+    if (url.pathname === '/register' && !client) return send(201, { ...JSON.parse(body), client_id: 'vantage-client' });
     if (url.pathname === '/authorize') {
+      if (client && url.searchParams.get('client_id') !== client.id) return send(400, { error: 'invalid_client' });
       // The user signed in and agreed. Back to Vantage with a code bound to the PKCE challenge.
       const code = randomUUID();
       codes.set(code, { challenge: url.searchParams.get('code_challenge')!, redirect: url.searchParams.get('redirect_uri')! });
@@ -376,7 +381,8 @@ async function appWithSignIn() {
       const form = new URLSearchParams(body);
       const grant = codes.get(form.get('code') ?? '');
       codes.delete(form.get('code') ?? '');
-      const verified = grant && createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url') === grant.challenge && form.get('redirect_uri') === grant.redirect;
+      const known = !client || request.headers.authorization === `Basic ${Buffer.from(`${client.id}:${client.secret}`).toString('base64')}`;
+      const verified = known && grant && createHash('sha256').update(form.get('code_verifier') ?? '').digest('base64url') === grant.challenge && form.get('redirect_uri') === grant.redirect;
       if (!verified) return send(400, { error: 'invalid_grant' });
       const token = randomUUID();
       tokens.add(token);
@@ -396,6 +402,26 @@ async function appWithSignIn() {
   const base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
   return { base, seen, tokens, close: () => app.close() };
 }
+
+test('an app that lets no app register itself signs in as the app the user registered there', async () => {
+  const app = await appWithSignIn({ id: 'made-by-hand', secret: 'app-secret' });
+  const mcp = new McpPlugin('https://vantage.example');
+  const { host, secrets, close } = await kernel({ plugins: [mcp] });
+  await mcp.configure(JSON.stringify({ mcpServers: { crm: { url: `${app.base}/mcp` } } }));
+  assert.match(mcp.status()[0]!.error!, /^crm does not let apps register themselves\. .* with https:\/\/vantage\.example\/connectors\/callback as its return address/);
+
+  secrets.save('CRM_SECRET', 'app-secret');
+  await mcp.configure(JSON.stringify({ mcpServers: { crm: { url: `${app.base}/mcp`, oauth: { clientId: 'made-by-hand', clientSecret: '{{secret:CRM_SECRET}}' } } } }));
+  const { signIn } = mcp.status()[0]!;
+  assert.equal(new URL(signIn!).searchParams.get('client_id'), 'made-by-hand');
+  const back = await fetch(signIn!, { redirect: 'manual' }).then((response) => new URL(response.headers.get('location')!));
+  assert.equal(await mcp.finishSignIn(back.searchParams), 'crm');
+  assert.equal(mcp.status()[0]!.connected, true, mcp.status()[0]!.error);
+  assert.equal((await host.run(call('crm__whoami', {}), context())).text, 'ada');
+  assert.ok(!app.seen.includes('POST /register'), 'it never tried to register');
+  await close();
+  app.close();
+});
 
 test('an app that asks for a sign-in connects once the user signs in, and the sign-in outlives a restart', async () => {
   const app = await appWithSignIn();

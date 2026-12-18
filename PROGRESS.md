@@ -26,7 +26,7 @@ Last updated 2026-12-18. The design and its reasons are in [ARCHITECTURE.md](ARC
 | Secrets the bot uses without seeing them | Built and tested |
 | One browser that keeps its logins, a live view, take over and hand back. It opens no port, so the bot's shell cannot drive it | Built and tested against real Chromium in the production image. Checked in the app at desktop and phone size |
 | The bot signs in by itself: saved passwords, codes from an authenticator key, and reCAPTCHA v2, v3 and Turnstile through 2Captcha, CapSolver or Anti-Captcha | Built. Tested against real Chromium with stand-in CAPTCHA pages and a stand-in solving service |
-| Apps that need a sign-in: Linear, Notion, Sentry, Vercel, Supabase, or any by address | Built. Tested against a stand-in sign-in server only |
+| Apps that need a sign-in: Linear, Notion, Sentry, Vercel, Supabase, or any by address, also those that want a client registered by hand | Built. Tested against stand-in sign-in servers only |
 | Telegram, Slack and Discord: chat, pictures, files, voice, cards with buttons, alerts | Built. Tested against stand-ins for each app's API only |
 | Voice in the app, and replies read aloud in the app and in the chat apps | Built. Tested with a stand-in speech service and Chromium's fake microphone |
 | Rules in the user's own words for Approve for me | Built. Tested with a scripted reviewer only |
@@ -35,7 +35,7 @@ Last updated 2026-12-18. The design and its reasons are in [ARCHITECTURE.md](ARC
 | Passkeys as a second way to sign in | Built. Tested with a software authenticator and Chromium's virtual one |
 | A quieter look, in the manner of a system app | Built. Checked in Chromium at desktop and phone sizes in both themes, every text at WCAG AA contrast or better |
 
-109 tests run in the container with the same privileges as production. Three drive the real Chromium in the image.
+110 tests run in the container with the same privileges as production. Three drive the real Chromium in the image.
 
 ## Checked on a live server
 

@@ -336,12 +336,18 @@ time { font-variant-numeric: tabular-nums; }
 .channel:not(.channel + .channel) { border-top-left-radius: 10px; border-top-right-radius: 10px; }
 .channel:not(:has(+ .channel)) { border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; }
 .channel + .channel { border-top: 0; }
-.channel summary { display: flex; align-items: center; gap: 10px; padding: 10px 14px; cursor: pointer; list-style: none; font-weight: 500; }
-.channel summary::-webkit-details-marker { display: none; }
-.channel summary svg { width: 13px; height: 13px; color: var(--soft); transition: transform .15s; }
-.channel[open] summary svg { transform: rotate(90deg); }
-.channel[open] summary { border-bottom: 1px solid var(--line); }
-@media (hover: hover) { .channel summary:hover { background: color-mix(in srgb, var(--hover) 45%, transparent); } }
+.channel > summary { display: flex; align-items: center; gap: 10px; padding: 10px 14px; cursor: pointer; list-style: none; font-weight: 500; }
+.channel > summary::-webkit-details-marker { display: none; }
+.channel > summary svg { width: 13px; height: 13px; color: var(--soft); transition: transform .15s; }
+.channel[open] > summary svg { transform: rotate(90deg); }
+.channel[open] > summary { border-bottom: 1px solid var(--line); }
+@media (hover: hover) { .channel > summary:hover { background: color-mix(in srgb, var(--hover) 45%, transparent); } }
+/* Fields most people never need, behind one line that reads like a link. */
+.more { display: grid; gap: 10px; }
+.more > summary { justify-self: start; display: flex; align-items: center; gap: 6px; color: var(--accent); font-size: 13px; cursor: pointer; list-style: none; }
+.more > summary::-webkit-details-marker { display: none; }
+.more > summary svg { width: 12px; height: 12px; transition: transform .15s; }
+.more[open] > summary svg { transform: rotate(90deg); }
 .channel > :not(summary) { margin-inline: 14px; }
 .channel > :not(summary) + * { margin-top: 10px; }
 .channel > summary + * { margin-top: 12px; }

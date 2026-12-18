@@ -12,7 +12,10 @@ import type { Store } from '../store.ts';
 import type { Tool } from '../types.ts';
 
 /** The `mcpServers` format every MCP server's own documentation uses, so people can paste it in as is. */
-type ServerConfig = { command: string; args?: string[]; env?: Record<string, string> } | { url: string; headers?: Record<string, string> };
+type ServerConfig = { command: string; args?: string[]; env?: Record<string, string> }
+  | { url: string; headers?: Record<string, string>; oauth?: OAuthApp };
+/** An OAuth app the user registered with a server that does not let apps register themselves. */
+type OAuthApp = { clientId: string; clientSecret?: string };
 type Server = { config: ServerConfig; client?: Client; tools: Tool[]; error?: string; login?: Login; signIn?: string };
 
 const CONNECT_TIMEOUT_MS = 60_000;
@@ -35,8 +38,10 @@ export function parseMcpConfig(json: string): Record<string, ServerConfig> {
     if (!/^[\w-]{1,24}$/.test(name)) throw new Error(`"${name}" is not a valid server name. Use up to 24 letters, digits, - or _.`);
     const local = typeof server?.command === 'string' && isStringMap(server.env)
       && (server.args === undefined || (Array.isArray(server.args) && server.args.every((arg: unknown) => typeof arg === 'string')));
-    const remote = URL.canParse(server?.url) && isStringMap(server.headers);
-    if (!local && !remote) throw new Error(`Server "${name}" needs a "command" (with optional "args" and "env") or a "url" (with optional "headers").`);
+    const oauth = server?.oauth;
+    const app = oauth === undefined || (typeof oauth === 'object' && typeof oauth?.clientId === 'string' && oauth.clientId.trim() !== '' && ['undefined', 'string'].includes(typeof oauth.clientSecret));
+    const remote = URL.canParse(server?.url) && isStringMap(server.headers) && app;
+    if (!local && !remote) throw new Error(`Server "${name}" needs a "command" (with optional "args" and "env") or a "url" (with optional "headers", and "oauth" with a "clientId" and an optional "clientSecret").`);
   }
   return servers;
 }
@@ -45,18 +50,21 @@ type Saved = { url: string; client?: StoredOAuthClientInformation; tokens?: Stor
 
 /**
  * Signs Vantage in to a remote server the way the MCP spec describes: OAuth with PKCE, registering itself with the
- * server first. What the server hands back is sealed in the store, and kept only while the address stays the same.
+ * server first, or as the app the user registered there. What the server hands back is sealed in the store, and kept
+ * only while the address stays the same.
  */
 class Login implements OAuthClientProvider {
   #store: Store;
   #key: string;
   #url: string;
   #onRedirect: (url: URL) => void;
+  #app: () => StoredOAuthClientInformation | undefined;
   readonly redirectUrl: string;
   readonly sdkLogger = { warn: (...args: unknown[]) => log('warn', 'mcp.oauth', { message: args.map(String).join(' ') }) };
 
-  constructor(store: Store, name: string, url: string, redirectUrl: string, onRedirect: (url: URL) => void) {
+  constructor(store: Store, name: string, url: string, redirectUrl: string, onRedirect: (url: URL) => void, app: () => StoredOAuthClientInformation | undefined) {
     this.#store = store;
+    this.#app = app;
     this.#key = `oauth:${name}`;
     this.#url = url;
     this.redirectUrl = redirectUrl;
@@ -89,8 +97,8 @@ class Login implements OAuthClientProvider {
     return mine.length > 0 && mine.length === theirs.length && timingSafeEqual(mine, theirs);
   }
 
-  clientInformation() { return this.#load().client; }
-  saveClientInformation(client: StoredOAuthClientInformation) { this.#save({ client }); }
+  clientInformation() { return this.#app() ?? this.#load().client; }
+  saveClientInformation(client: StoredOAuthClientInformation) { if (!this.#app()) this.#save({ client }); }
   tokens() { return this.#load().tokens; }
   saveTokens(tokens: StoredOAuthTokens) { this.#save({ tokens, state: undefined, verifier: undefined }); }
   redirectToAuthorization(url: URL) { this.#onRedirect(url); }
@@ -178,10 +186,11 @@ export class McpPlugin implements Plugin {
       }
       const server: Server = { config, tools: [] };
       if ('url' in config && !Object.keys(config.headers ?? {}).some((header) => header.toLowerCase() === 'authorization')) {
+        const { oauth } = config;
         server.login = new Login(this.#context.store, name, config.url, this.#redirectUrl, (url) => {
           if (!/^https:|^http:\/\/(127\.0\.0\.1|localhost)[:/]/.test(url.href)) throw new Error(`${name} sent a sign-in page that is not on HTTPS.`);
           server.signIn = url.href;
-        });
+        }, () => oauth && { client_id: oauth.clientId, client_secret: oauth.clientSecret && this.#context.secrets.fill([oauth.clientSecret])[0] });
       }
       return [name, server];
     }));
@@ -198,7 +207,10 @@ export class McpPlugin implements Plugin {
         await this.#connect(name, server);
         log('info', 'mcp.connected', { server: name, tools: server.tools.length });
       } catch (error) {
-        server.error = error instanceof UnauthorizedError && server.signIn ? `Sign in to ${name} to connect.` : errorText(error);
+        server.error = error instanceof UnauthorizedError && server.signIn ? `Sign in to ${name} to connect.`
+          : /does not support dynamic client registration/.test(errorText(error))
+            ? `${name} does not let apps register themselves. Register Vantage there as an OAuth app, with ${this.#redirectUrl} as its return address, then add ${name} again with the client ID it gives you.`
+            : errorText(error);
         log('warn', 'mcp.failed', { server: name });
       }
       this.#publish();

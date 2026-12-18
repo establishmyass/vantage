@@ -1732,8 +1732,11 @@ async function toolsPane() {
     form('connectors', [
       input('name', 'Name', { required: true, pattern: '[A-Za-z0-9_-]{1,24}', title: 'Up to 24 letters, digits, - or _', placeholder: 'support-desk' }),
       input('url', 'MCP address', { type: 'url', required: true, placeholder: 'https://' }),
-    ], 'Add', async ({ name, url }) => {
-      await api('POST', '/connectors', { name, url });
+      el('details', { className: 'more' }, el('summary', {}, icon('chevron'), 'The app wants Vantage registered first'),
+        el('p', { textContent: `Register Vantage there as an OAuth app, with ${location.origin}/connectors/callback as its return address. Then fill in what it gives you.` }),
+        input('clientId', 'Client ID'), input('clientSecret', 'Client secret, if it gave one', { type: 'password' })),
+    ], 'Add', async ({ name, url, clientId, clientSecret }) => {
+      await api('POST', '/connectors', { name, url, clientId, clientSecret });
       reopen('connectors', 'Added. If it asks you to sign in, a button appears above.');
     }));
 

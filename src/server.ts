@@ -515,7 +515,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       return addonsView(mcp.config());
     }],
     ['POST', /^\/api\/connectors$/, async ({ body }) => {
-      await mcp.configure(addConnector(mcp.config(), text(body, 'name').trim(), text(body, 'url').trim()));
+      await mcp.configure(addConnector(mcp.config(), text(body, 'name').trim(), text(body, 'url').trim(), optionalText(body, 'clientId')?.trim(), optionalText(body, 'clientSecret')?.trim()));
     }],
     ['DELETE', /^\/api\/addons\/([\w-]+)$/, async ({ params: [id] }) => {
       await mcp.configure(removeAddon(mcp.config(), id!));
