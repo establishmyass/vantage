@@ -99,7 +99,8 @@ time { font-variant-numeric: tabular-nums; }
 .login .primary { margin-top: 6px; padding-block: 11px; }
 
 /* Layout */
-.app { height: 100%; display: grid; grid-template-columns: 268px minmax(0, 1fr); }
+/* One row of exactly the window's height, so the chat scrolls inside it and the page never does. */
+.app { height: 100%; display: grid; grid-template-columns: 268px minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
 .sidebar { display: flex; flex-direction: column; min-height: 0; background: var(--side); border-right: 1px solid var(--line); padding-top: env(safe-area-inset-top); }
 .sidebar header, .sidebar footer { padding: 10px; }
 .sidebar footer { border-top: 1px solid var(--line); padding-bottom: max(10px, env(safe-area-inset-bottom)); }
