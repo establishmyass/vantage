@@ -1479,9 +1479,22 @@ async function toolsPane() {
       reopen('secrets', `Saved ${name}.`);
     }));
 
+  const solver = tools.captcha;
+  const solverName = solver.services.find((item) => item.id === solver.service)?.label;
+  const captcha = block('captcha', 'CAPTCHAs', solverName ?? 'Off', !!solverName,
+    el('p', { textContent: 'When a page asks to prove it is a person, the bot can have a solving service answer and carry on, instead of handing the browser to you. It works for reCAPTCHA and Cloudflare Turnstile. The service charges a little for each one.' }),
+    el('p', { textContent: 'Some sites forbid this in their terms, and the services set limits in theirs. Whether to use one is your call.' }),
+    form('captcha', [el('div', { className: 'pair' },
+      field('Service', el('select', { name: 'service' }, ...solver.services.map(({ id, label }) => el('option', { value: id, textContent: label, selected: id === solver.service })))),
+      input('key', 'API key', { type: 'password', required: !solverName, placeholder: solverName ? saved : '' }))],
+    solverName ? 'Save' : 'Turn on', async (values) => {
+      const { balance } = await api('PUT', '/tools/captcha', values);
+      reopen('captcha', `Saved. The key works${typeof balance === 'number' ? `, and $${balance.toFixed(2)} is left` : ''}.`);
+    }, solverName ? [['Turn off', async () => { await api('PUT', '/tools/captcha', { off: true }); reopen(); }]] : []));
+
   return [
     el('p', { textContent: 'What the bot works with beyond the chat. Each tool that changes something outside Vantage asks first, unless the chat has full access.' }),
-    el('section', {}, search, speech, email, secrets),
+    el('section', {}, search, speech, email, secrets, captcha),
     el('section', {}, el('h3', { textContent: 'Add-ons' }), ...addons, connectors),
     el('section', {}, el('h3', { textContent: 'Skills' }),
       el('p', { textContent: 'Steps the bot follows for a kind of task. Some come with Vantage. The bot writes its own as it learns, and you can ask it to.' }),

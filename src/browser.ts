@@ -104,6 +104,7 @@ export class Browser {
   #watchers = 0;
   #recasting = Promise.resolve();
   #closed = false;
+  #userAgent: string | undefined;
 
   constructor(dataDir: string, executable = '/usr/bin/chromium') {
     this.#dataDir = dataDir;
@@ -128,7 +129,7 @@ export class Browser {
     const { file, args, env, cwd } = launch(this.#dataDir, 'mcp', ['sh', '-c', 'mkdir -p "$1" downloads && rm -f "$1"/Singleton* && shift && exec "$@"', 'sh', profile,
       this.#executable, '--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
       '--password-store=basic', '--window-size=1280,860', '--lang=en-US', `--user-data-dir=${profile}`,
-      '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${CDP_PORT}`, 'about:blank']);
+      '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${CDP_PORT}`, ...(this.#userAgent ? [`--user-agent=${this.#userAgent}`] : []), 'about:blank']);
     const child = spawn(file, args, { env, cwd, stdio: 'ignore', detached: true });
     this.#process = child;
     child.on('exit', (code) => {
@@ -146,6 +147,18 @@ export class Browser {
       if (!url) await new Promise((resolve) => setTimeout(resolve, 200));
     }
     const cdp = await Cdp.open(url);
+    // Sites show more CAPTCHAs to a browser that calls itself HeadlessChrome. So it starts again as the Chrome it is.
+    if (!this.#userAgent) {
+      const { userAgent } = await cdp.send<{ userAgent: string }>('Browser.getVersion');
+      this.#userAgent = userAgent.replace('HeadlessChrome/', 'Chrome/');
+      if (this.#userAgent !== userAgent) {
+        this.#process = undefined;
+        const exited = new Promise((resolve) => child.once('exit', resolve));
+        await cdp.send('Browser.close').catch(() => {});
+        await exited;
+        return this.#start();
+      }
+    }
     this.#cdp = cdp;
     void cdp.closed.then(() => {
       if (this.#cdp !== cdp) return;
@@ -301,6 +314,20 @@ export class Browser {
     await this.#cdp!.send(step ? 'Runtime.evaluate' : 'Page.reload', step ? { expression: 'history.back()' } : {}, this.#cast.sessionId);
   }
 
+  /** Runs a script in the tab the bot is on, and returns what it gives back. */
+  async evaluate(expression: string): Promise<unknown> {
+    const cdp = this.#cdp;
+    if (!cdp || !this.#active) throw new Error('No page is open in the browser.');
+    const { sessionId } = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId: this.#active, flatten: true });
+    try {
+      const { result, exceptionDetails } = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId);
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+      return result.value;
+    } finally {
+      await cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+    }
+  }
+
   /** Asks Chromium to quit, so it writes its cookies to disk, and stops it if it does not. */
   async close(): Promise<void> {
     this.#closed = true;
@@ -349,7 +376,7 @@ export const browserTools = (browser: Browser): Plugin => ({
       name: 'browser_handoff',
       safe: true,
       chatOnly: true,
-      description: 'Hand the browser to the user for a step only they should do: signing in, a one-time code, a passkey, a CAPTCHA, a payment or an identity check. They watch the page live, do the step, and hand it back. Leave the browser on the page where the step is, and say exactly what to do. Never type their password yourself.',
+      description: 'Hand the browser to the user for a step only they can do: a passkey, a code that only reaches their phone, a CAPTCHA that browser_captcha could not solve, a payment or an identity check. Sign in yourself first when you can, with their saved secrets and codes. They watch the page live, do the step, and hand it back. Leave the browser on the page where the step is, and say exactly what to do.',
       input: {
         type: 'object', additionalProperties: false, required: ['reason'],
         properties: { reason: { type: 'string', minLength: 1, description: 'What the user should do, such as "Sign in to your bank, then hand the browser back."' } },

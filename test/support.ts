@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { TestContext } from 'node:test';
 import { Agent, type Timing } from '../src/agent.ts';
 import { Agents } from '../src/agents.ts';
 import { Bridge } from '../src/bridge.ts';
@@ -166,3 +167,19 @@ export const readBody = async (request: IncomingMessage): Promise<string> => {
   for await (const chunk of request) chunks.push(chunk);
   return Buffer.concat(chunks).toString();
 };
+
+/** Stands in for the solving services, and lets every other request through. */
+export function fakeSolver(t: TestContext, answer: (method: string, body: any) => object | Response) {
+  const real = globalThis.fetch;
+  const requests: { method: string; body: any }[] = [];
+  globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
+    const match = String(url).match(/^https:\/\/api\.(?:2captcha|capsolver|anti-captcha)\.com\/(\w+)$/);
+    if (!match) return real(url, init);
+    const body = JSON.parse(String(init?.body));
+    requests.push({ method: match[1]!, body });
+    const reply = answer(match[1]!, body);
+    return reply instanceof Response ? reply : Response.json(reply);
+  }) as typeof fetch;
+  t.after(() => { globalThis.fetch = real; });
+  return requests;
+}

@@ -51,6 +51,7 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/notify.ts` | Alerts by email, webhook and text message, and the bot's own `notify_user`. |
 | `src/addons.ts` | Ready-made MCP servers (browser, Linear, Notion, Sentry, Vercel, Supabase, trading, payments, GitHub), set up with a form. |
 | `src/browser.ts` | The one Chromium: starts it, streams its screen, passes the user's input, and decides who holds it. |
+| `src/captcha.ts` | CAPTCHAs on the browser's page, answered by 2Captcha, CapSolver or Anti-Captcha. |
 | `src/telegram.ts` | Chat over Telegram: pairing, messages, files, voice notes, and cards with buttons. |
 | `src/voice.ts` | Speech to text through any service with OpenAI's transcription API. |
 | `src/files.ts` | Uploads into the workspace and downloads from it, as the agent's user. |
@@ -168,11 +169,14 @@ The built-in plugins, beyond the loop's own tools:
 | `routines` | `routine_create`, `routine_list`, `routine_update`, `routine_delete` | No. A routine only puts a prompt in the chat it belongs to, and each run asks like any other |
 | `secrets` | `secret_request`, `secret_list` | No. A request shows a masked field, and the bot learns only that it was saved |
 | `computer` | `browser_handoff` | No. It gives the browser to the user and waits |
+| `captcha` | `browser_captcha` | Yes. It spends money at the solving service and acts on a site |
 | `telegram` | None. It carries the chat to Telegram and back | |
 
 **Routines.** A routine is a prompt and what starts it: a time, a changed page, new mail, or a call to `/hooks/<id>`. Vantage checks pages and the inbox itself, so a quiet check costs no model call. What a page, mail or caller sent enters the chat as context next to the prompt, never as the user's words, so the reviewer does not take it for the user's wish. A webhook's key is a bearer token, `?key=`, or a GitHub signature of the body, compared in constant time. The model never sees it.
 
-**The browser.** One Chromium runs as the MCP user, with a profile in that user's home, so logins last. It listens for DevTools on the loopback address only, and the browser add-on connects to it there. The app's view is a screencast of JPEG frames over server-sent events. Clicks, scrolls and keys go back as DevTools input events, and only while the user holds the browser. Chromium is closed over DevTools before it is killed, so its cookies reach the disk, and it starts again on the next call after a crash.
+**The browser.** One Chromium runs as the MCP user, with a profile in that user's home, so logins last. It listens for DevTools on the loopback address only, and the browser add-on connects to it there. The app's view is a screencast of JPEG frames over server-sent events. Clicks, scrolls and keys go back as DevTools input events, and only while the user holds the browser. Chromium is closed over DevTools before it is killed, so its cookies reach the disk, and it starts again on the next call after a crash. Headless Chromium calls itself HeadlessChrome in its user agent, which makes sites show more CAPTCHAs. So the first time it starts, Vantage reads `Browser.getVersion` and starts it again with the user agent of the same Chrome. Nothing else about the browser is disguised.
+
+**CAPTCHAs.** `browser_captcha` finds the site key on the bot's page over DevTools: a `data-sitekey` attribute, the address of the widget's frame, or the `render=` key of reCAPTCHA v3. It sends the key and the page's address to the service the user picked, through the createTask and getTaskResult JSON API the three share, and asks every five seconds for up to three minutes. The answer goes into `g-recaptcha-response` or `cf-turnstile-response`, and the widget's callback runs, named by `data-callback` or found in reCAPTCHA's own settings. For v3 the page's next `grecaptcha.execute` returns it. The service's key is sealed in the vault. Without a service, or when it fails, the tool says so and the bot hands the browser over.
 
 **Apps that need a sign-in.** For a remote MCP server that answers 401, Vantage follows the MCP authorization spec: it finds the app's sign-in server, registers itself there (Dynamic Client Registration), and sends the user to sign in with PKCE. The tokens are sealed in the vault for that server and address. The app sends the browser back to `/connectors/callback`. That page needs no session, because the cookie is SameSite=Strict and does not come along on a trip from another site. A one-time `state` stands in for it, compared in constant time.
 
@@ -213,6 +217,7 @@ The agent does have open internet access and can use whatever you put in its wor
 - **Schedules are intervals**, not calendar rules. A daily task drifts by an hour when the clocks change.
 - **The browser's DevTools port is open to the bot's shell.** It listens on the loopback address, which the shell shares. A command could drive the browser without the add-on, and without the guard that pauses it while the user holds the browser. In Ask before you go, that command still asks first.
 - **On a phone the browser shows at desktop width.** It scrolls sideways.
+- **Some CAPTCHAs still go to the user.** hCaptcha, which none of the three services lists any more, reCAPTCHA Enterprise, Cloudflare's full-page check, and widgets inside another site's frame. reCAPTCHA v3 is solved without the page's action name and at a score of 0.7, which a strict site may turn down.
 - **Sign-in codes are time-based only.** Counter-based (HOTP) keys and Steam's codes do not work.
 - **Apps without Dynamic Client Registration cannot sign in yet**, Asana and Atlassian among them. A token in the Authorization header still works for apps that take one.
 - **Telegram shows no tables.** Its HTML has none, so they come through as plain text.

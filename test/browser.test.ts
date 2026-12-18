@@ -5,9 +5,10 @@ import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { ADDONS } from '../src/addons.ts';
 import { Browser, browserTools } from '../src/browser.ts';
+import { captchaTools } from '../src/captcha.ts';
 import { McpPlugin } from '../src/plugins/mcp.ts';
 import { prepareFolders } from '../src/sandbox.ts';
-import { kernel, tempDir } from './support.ts';
+import { fakeSolver, kernel, tempDir } from './support.ts';
 
 // Needs the real browser, which only the production image has.
 const real = { skip: !existsSync('/usr/bin/chromium') || process.getuid?.() !== 0 };
@@ -81,5 +82,76 @@ test('the user watches the shared browser, takes control, types, and the login o
   second.abort();
   await close();
   await again.close();
+  site.close();
+});
+
+const PAGES: Record<string, string> = {
+  '/login': `<!doctype html><title>Sign in</title><form><div class="g-recaptcha" data-sitekey="6Lc-test-sitekey" data-callback="onSolved"></div>
+<textarea id="g-recaptcha-response" name="g-recaptcha-response" style="display:none"></textarea></form>
+<script>function onSolved(token) { fetch('/solved?token=' + encodeURIComponent(token)); }</script>`,
+  '/turnstile': `<!doctype html><title>Check</title><form><div class="cf-turnstile" data-sitekey="0x4AAAAAAAtest" data-action="login" data-callback="done">
+<input type="hidden" name="cf-turnstile-response"></div></form><script>function done(token) { window.solved = token; }</script>`,
+  '/v3': `<!doctype html><title>Quiet</title><script src="/recaptcha/api.js?render=6Lv3-test-sitekey"></script>`,
+  '/recaptcha/api.js': `window.grecaptcha = { execute: () => Promise.resolve('from the page') };`,
+};
+
+test('in the real browser, the bot reads as ordinary Chrome and a solved CAPTCHA lands in the page and its callback', real, async (t) => {
+  const agents: string[] = [];
+  const solved: string[] = [];
+  const site = createServer((request, response) => {
+    const { pathname, searchParams } = new URL(request.url!, 'http://x');
+    agents.push(request.headers['user-agent'] ?? '');
+    if (pathname === '/solved') solved.push(searchParams.get('token')!);
+    response.setHeader('content-type', pathname.endsWith('.js') ? 'text/javascript' : 'text/html');
+    response.end(PAGES[pathname] ?? '');
+  }).listen(0, '127.0.0.1');
+  await new Promise((resolve) => site.once('listening', resolve));
+  const base = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
+  let type = '';
+  const requests = fakeSolver(t, (method, { task }) => {
+    if (method === 'createTask') return (type = task.type) && { errorId: 0, taskId: 'task-1' };
+    return { errorId: 0, status: 'ready', solution: type.includes('Turnstile') ? { token: 'turnstile-answer' } : { gRecaptchaResponse: 'recaptcha-answer' } };
+  });
+  const dataDir = tempDir();
+  chmodSync(dataDir, 0o755);
+  prepareFolders(dataDir);
+  const browser = new Browser(dataDir);
+  const watching = new AbortController();
+  await browser.watch(() => {}, watching.signal);
+  const open = async (path: string) => {
+    browser.take();
+    await browser.navigate(`${base}${path}`);
+    await until(() => browser.view().tabs.some((tab) => tab.url === `${base}${path}`) && browser.evaluate('document.readyState').then((state) => state === 'complete', () => false), path);
+    browser.giveBack();
+  };
+  const { host, store, close } = await kernel({ plugins: [captchaTools(browser, { pollMs: 10, timeoutMs: 10_000 })], dataDir });
+  store.setSecret('captcha', JSON.stringify({ service: '2captcha', key: 'solver-key' }));
+  const run = () => host.run({ type: 'tool_call', id: 'c', name: 'browser_captcha', input: {} }, { sessionId: 's', signal: AbortSignal.timeout(30_000) });
+
+  await open('/login');
+  assert.match(agents.at(-1)!, /^Mozilla\/5\.0 .* Chrome\/\d+[\d.]* Safari\/537\.36$/);
+  assert.doesNotMatch(agents.join('\n'), /Headless/, 'sites see ordinary Chrome');
+  assert.doesNotMatch(String(await browser.evaluate('navigator.userAgent')), /Headless/);
+  const result = await run();
+  assert.equal(result.text, '2Captcha solved the reCAPTCHA. It put the answer in its field and ran onSolved. Take a new snapshot to see where the page is now.');
+  assert.deepEqual(requests[0], { method: 'createTask', body: { clientKey: 'solver-key', task: { type: 'RecaptchaV2TaskProxyless', websiteURL: `${base}/login`, websiteKey: '6Lc-test-sitekey' } } });
+  await until(() => solved.length, 'the callback to report');
+  assert.deepEqual(solved, ['recaptcha-answer']);
+  assert.equal(await browser.evaluate('document.querySelector("[name=g-recaptcha-response]").value'), 'recaptcha-answer');
+
+  store.setSecret('captcha', JSON.stringify({ service: 'capsolver', key: 'solver-key' }));
+  await open('/turnstile');
+  assert.match((await run()).text, /CapSolver solved the Cloudflare Turnstile\. It put the answer in its field and ran done\./);
+  assert.deepEqual(requests.at(-2)!.body.task, { type: 'AntiTurnstileTaskProxyLess', websiteURL: `${base}/turnstile`, websiteKey: '0x4AAAAAAAtest', metadata: { action: 'login' } });
+  assert.deepEqual(await browser.evaluate('[window.solved, document.querySelector("[name=cf-turnstile-response]").value]'), ['turnstile-answer', 'turnstile-answer']);
+
+  await open('/v3');
+  assert.match((await run()).text, /solved the reCAPTCHA v3\. The page gets the answer the next time it checks/);
+  assert.equal(requests.at(-2)!.body.task.type, 'ReCaptchaV3TaskProxyLess');
+  assert.equal(await browser.evaluate('grecaptcha.execute("6Lv3-test-sitekey", { action: "submit" })'), 'recaptcha-answer', 'the page’s own check gets the answer');
+
+  watching.abort();
+  await close();
+  await browser.close();
   site.close();
 });
