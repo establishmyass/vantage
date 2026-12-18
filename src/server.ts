@@ -12,6 +12,7 @@ import { MAX_AUDIO, saveSpeech, saveVoice, speakMessage, speechSetup, speechView
 import type { Config } from './config.ts';
 import { fileSize, MAX_PICTURE, MAX_UPLOAD, pictureType, readWorkspaceFile, saveUpload, streamWorkspaceFile, workspacePath } from './files.ts';
 import { errorText, log } from './log.ts';
+import { Passkeys } from './passkeys.ts';
 import { MODES, SAVED, type Permissions } from './permissions.ts';
 import { PERSONAS, persona } from './persona.ts';
 import type { PluginHost } from './plugins.ts';
@@ -182,8 +183,24 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     store.setSetting('access_token_hash', accessHash.toString('hex'));
   }
   const twoFactor = new TwoFactor(store);
+  // They stay when the token or the authenticator key changes: Settings, Account removes them.
+  const passkeys = new Passkeys(store);
   const throttle = new Throttle();
   const streams = new Set<ServerResponse>();
+  const tooMany = (wait: number) => new HttpError(429, `Too many tries. Try again in ${Math.ceil(wait / 60_000)} min.`);
+  // Caddy sets this header afresh, dropping any the client sent, and nothing else can reach this port.
+  const addressOf = (request: IncomingMessage) => String(request.headers['x-forwarded-for'] ?? request.socket.remoteAddress).split(',').at(-1)!.trim();
+
+  /**
+   * The page passkeys work on: VANTAGE_ORIGIN, or the address in the browser when it comes over loopback without Caddy,
+   * which is an SSH tunnel. Browsers refuse passkeys on an IP address.
+   */
+  const passkeyOrigin = (request: IncomingMessage): string => {
+    const tunnel = !request.headers['x-forwarded-for'] && /^(127\.|::1$|::ffff:127\.)/.test(request.socket.remoteAddress ?? '');
+    const origin = URL.parse(tunnel ? `http://${request.headers.host}` : config.origin);
+    if (!origin || /^[\d.]*$|^\[/.test(origin.hostname)) throw new HttpError(400, 'Passkeys need Vantage at a name, such as https://example.com, not at an IP address.');
+    return origin.origin;
+  };
 
   const loginHash = (request: IncomingMessage): string | undefined => {
     const value = request.headers.cookie?.split(/;\s*/).find((item) => item.startsWith(`${COOKIE}=`))?.slice(COOKIE.length + 1);
@@ -498,6 +515,36 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       }
     }],
     ['GET', /^\/api\/usage$/, () => store.usageSince(Date.now() - 30 * 86_400_000)],
+
+    ['GET', /^\/api\/passkeys$/, () => passkeys.list()],
+    ['POST', /^\/api\/passkeys\/start$/, ({ body, request }) => {
+      const origin = passkeyOrigin(request);
+      const address = addressOf(request);
+      const wait = Math.max(throttle.wait(address), throttle.wait('token'));
+      if (wait) throw tooMany(wait);
+      // A passkey outlives the cookie, so a stolen cookie alone must not be enough to add one.
+      if (!twoFactor.verify(text(body, 'code'))) {
+        throttle.fail(address);
+        throttle.fail('token');
+        throw new HttpError(403, 'The code is not right.');
+      }
+      return passkeys.creationOptions(origin);
+    }],
+    ['POST', /^\/api\/passkeys$/, ({ body, request }) => {
+      const origin = passkeyOrigin(request);
+      const name = text(body, 'name').slice(0, 60);
+      try {
+        passkeys.register(origin, name, body);
+      } catch (error) {
+        throw new HttpError(400, errorText(error));
+      }
+      notifier.alert({ kind: 'security', title: `A passkey was added: ${name}`, text: 'It signs in to Vantage. If it was not you, remove it under Settings, Account, then make a new access token, as the README says under "A new access token".' });
+    }],
+    ['DELETE', /^\/api\/passkeys\/([\w-]+)$/, ({ params: [id], request }) => {
+      passkeys.remove(id!);
+      // Whoever added it may still be signed in somewhere.
+      store.db.prepare('DELETE FROM logins WHERE hash != ?').run(loginHash(request)!);
+    }],
   ];
 
   /** One stream per open page. It starts with a full snapshot, so reconnecting needs no catching up. */
@@ -592,25 +639,38 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       }
       return json(202, { accepted: true });
     }
-    if (request.method === 'POST' && url.pathname === '/api/login') {
-      // Caddy sets this header afresh, dropping any the client sent, and nothing else can reach this port.
-      const address = String(request.headers['x-forwarded-for'] ?? request.socket.remoteAddress).split(',').at(-1)!.trim();
-      const wait = Math.max(throttle.wait(address), throttle.wait('token'));
-      if (wait) throw new HttpError(429, `Too many tries. Try again in ${Math.ceil(wait / 60_000)} min.`);
+    // The only place a browser gets signed in: with the token and a code, or with a passkey.
+    const login = request.method === 'POST' && /^\/api\/login(\/passkey(\/start)?)?$/.exec(url.pathname);
+    if (login) {
+      const address = addressOf(request);
+      // Someone with the token but not the code holds up the token, not passkeys.
+      const wait = Math.max(throttle.wait(address), login[1] ? 0 : throttle.wait('token'));
+      if (wait) throw tooMany(wait);
+      if (login[2]) return json(200, passkeys.requestOptions(passkeyOrigin(request)));
       const body = await readJson(request);
-      if (!twoFactor.enabled) throw new HttpError(403, 'Two-step sign-in is not set up yet. On the server, run: as-vantage podman exec -it vantage node src/setup.ts --credentials');
-      const tokenRight = timingSafeEqual(sha256(text(body, 'token')), accessHash);
-      if (!tokenRight || !twoFactor.verify(text(body, 'code'))) {
-        throttle.fail(address);
-        if (tokenRight) {
-          // Whoever this is has the token. Slow everyone down, and tell the owner.
-          throttle.fail('token');
-          notifier.alert({ kind: 'security', title: 'Someone used your access token with a wrong code.', text: `From ${address}. If it was not you, make a new access token, as the README says under "A new access token".` });
+      if (login[1]) {
+        const origin = passkeyOrigin(request);
+        try {
+          passkeys.signIn(origin, body);
+        } catch (error) {
+          throttle.fail(address);
+          throw new HttpError(401, errorText(error));
         }
-        throw new HttpError(401, 'The access token or the code is not right.');
+      } else {
+        if (!twoFactor.enabled) throw new HttpError(403, 'Two-step sign-in is not set up yet. On the server, run: as-vantage podman exec -it vantage node src/setup.ts --credentials');
+        const tokenRight = timingSafeEqual(sha256(text(body, 'token')), accessHash);
+        if (!tokenRight || !twoFactor.verify(text(body, 'code'))) {
+          throttle.fail(address);
+          if (tokenRight) {
+            // Whoever this is has the token. Slow everyone down, and tell the owner.
+            throttle.fail('token');
+            notifier.alert({ kind: 'security', title: 'Someone used your access token with a wrong code.', text: `From ${address}. If it was not you, make a new access token, as the README says under "A new access token".` });
+          }
+          throw new HttpError(401, 'The access token or the code is not right.');
+        }
+        throttle.succeed('token');
       }
       throttle.succeed(address);
-      throttle.succeed('token');
       const value = randomBytes(32).toString('base64url');
       store.db.prepare('DELETE FROM logins WHERE expires_at < ?').run(Date.now());
       store.db.prepare('INSERT INTO logins VALUES (?, ?)').run(sha256(value).toString('hex'), Date.now() + LOGIN_DAYS * 86_400_000);

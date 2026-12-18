@@ -104,6 +104,7 @@ time { font-variant-numeric: tabular-nums; }
 .login #code { font-variant-numeric: tabular-nums; letter-spacing: .06em; }
 .login .text-button { justify-self: start; margin: -4px -8px 0; font-size: 13px; }
 .login .primary { margin-top: 8px; padding-block: 10px; }
+.login .secondary { padding-block: 10px; }
 
 /* Layout */
 /* One row of exactly the window's height, so the chat scrolls inside it and the page never does. */

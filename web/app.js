@@ -31,7 +31,7 @@ async function api(method, path, body) {
     ...(method !== 'GET' && { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body ?? {}) }),
   });
   const result = await response.json().catch(() => ({}));
-  if (response.status === 401 && path !== '/login') showLogin();
+  if (response.status === 401 && !path.startsWith('/login')) showLogin();
   if (!response.ok) throw new Error(result.error ?? `The server answered ${response.status}.`);
   return result;
 }
@@ -113,6 +113,31 @@ $('use-recovery').onclick = () => {
   $('code-label').textContent = 'Recovery code';
   $('use-recovery').hidden = true;
   $('code').focus();
+};
+
+// Browsers offer passkeys on a secure page at a name only, never at an IP address.
+const passkeysWork = !!window.PublicKeyCredential && isSecureContext && !/^[\d.]*$|^\[/.test(location.hostname);
+const fromBase64url = (text) => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), (char) => char.charCodeAt(0));
+const toBase64url = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+/** The browser's own passkey window, with its refusals in plain words. */
+const passkeyWindow = (call) => call.catch((failure) => {
+  throw new Error({ NotAllowedError: 'No passkey was used.', InvalidStateError: 'This device already has a passkey for Vantage.' }[failure.name] ?? failure.message);
+});
+
+$('passkey').hidden = !passkeysWork;
+$('passkey').onclick = async () => {
+  const error = $('login-form').querySelector('.error');
+  error.textContent = '';
+  try {
+    const options = await api('POST', '/login/passkey/start');
+    const { id, response } = await passkeyWindow(navigator.credentials.get({ publicKey: { ...options, challenge: fromBase64url(options.challenge) } }));
+    await api('POST', '/login/passkey', {
+      id, clientData: toBase64url(response.clientDataJSON), authenticatorData: toBase64url(response.authenticatorData), signature: toBase64url(response.signature),
+    });
+    await start();
+  } catch (failure) {
+    error.textContent = failure.message;
+  }
 };
 
 $('login-form').onsubmit = async (event) => {
@@ -1293,6 +1318,25 @@ async function accountPane() {
   const left = state.settings.recoveryCodes;
   const error = el('p', { className: 'error', role: 'alert' });
   const signOut = el('button', { className: 'secondary', textContent: 'Sign out' });
+  const passkeys = await api('GET', '/passkeys');
+  const name = el('input', { required: true, maxLength: 60, placeholder: 'My phone', autocomplete: 'off' });
+  const code = el('input', { required: true, inputMode: 'numeric', maxLength: 24, placeholder: '123456', autocomplete: 'one-time-code' });
+  const add = el('button', { className: 'primary', textContent: 'Add a passkey' });
+  const addError = el('p', { className: 'error', role: 'alert' });
+  const addPasskey = el('form', {}, el('div', { className: 'pair' }, field('Name', name), field('Code from your authenticator app', code)),
+    el('div', { className: 'actions' }, add), addError);
+  addPasskey.onsubmit = working(add, addError, async () => {
+    const options = await api('POST', '/passkeys/start', { code: code.value });
+    const { response } = await passkeyWindow(navigator.credentials.create({ publicKey: {
+      ...options, challenge: fromBase64url(options.challenge), user: { ...options.user, id: fromBase64url(options.user.id) },
+      excludeCredentials: options.excludeCredentials.map((item) => ({ ...item, id: fromBase64url(item.id) })),
+    } }));
+    await api('POST', '/passkeys', {
+      name: name.value, clientData: toBase64url(response.clientDataJSON), authenticatorData: toBase64url(response.getAuthenticatorData()),
+      publicKey: toBase64url(response.getPublicKey()), algorithm: response.getPublicKeyAlgorithm(),
+    });
+    openSettings('account');
+  });
   signOut.onclick = working(signOut, error, async () => {
     await api('POST', '/logout');
     showLogin();
@@ -1302,6 +1346,10 @@ async function accountPane() {
     el('section', { className: 'group' }, el('h3', { textContent: 'Two-step sign-in' }),
       el('p', { textContent: `On. Signing in takes the access token and a code from your authenticator app. ${left} of 10 recovery codes left${left < 3 ? ', so make new ones soon' : ''}.` }),
       el('p', {}, 'For a new or lost phone, or new recovery codes, run this on the server: ', el('code', { textContent: 'as-vantage podman exec -it vantage node src/setup.ts --new-2fa' }))),
+    (passkeysWork || passkeys.length > 0) && el('section', { className: 'group' }, el('h3', { textContent: 'Passkeys' }),
+      el('p', { textContent: 'Sign in with your fingerprint, face or screen lock instead of the access token and code. Removing one also signs out your other browsers.' }),
+      ...removable(passkeys, (key) => [key.name, `Added ${when(key.createdAt)}${key.usedAt ? `, last used ${when(key.usedAt)}` : ''}`], 'Remove', '/passkeys', 'None yet.'),
+      passkeysWork && addPasskey),
     el('section', { className: 'group' }, el('h3', { textContent: 'This browser' }), el('p', { textContent: 'Stays signed in for 30 days.' }), el('div', { className: 'actions' }, signOut), error),
   ];
 }

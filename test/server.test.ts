@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { createHash, generateKeyPairSync, randomBytes, sign, type KeyObject } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -39,9 +40,9 @@ function enroll(dataDir: string) {
 }
 
 /** Runs the real program, the way the container does. */
-async function boot(dataDir: string, port: number, code: () => string = () => '') {
+async function boot(dataDir: string, port: number, code: () => string = () => '', env: Record<string, string> = {}) {
   const child = spawn(process.execPath, [join(import.meta.dirname, '../src/main.ts')], {
-    env: { PATH: process.env.PATH, VANTAGE_DATA: dataDir, VANTAGE_PORT: String(port), VANTAGE_ACCESS_TOKEN: TOKEN, VANTAGE_MASTER_KEY: MASTER_KEY },
+    env: { PATH: process.env.PATH, VANTAGE_DATA: dataDir, VANTAGE_PORT: String(port), VANTAGE_ACCESS_TOKEN: TOKEN, VANTAGE_MASTER_KEY: MASTER_KEY, ...env },
     stdio: ['ignore', 'pipe', 'inherit'],
   });
   let output = '';
@@ -247,6 +248,199 @@ test('a reply is read aloud for a signed-in browser, and made into sound only on
   assert.equal(await app.stop('SIGTERM'), 0);
   model.close();
   speech.close();
+});
+
+/** A passkey on a made-up device: a P-256 key, and the bytes the browser and the device would send for `origin`. */
+function device(origin: string) {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const raw = randomBytes(16);
+  const id = raw.toString('base64url');
+  let count = 0;
+  const sha256 = (data: Buffer | string) => createHash('sha256').update(data).digest();
+  const authData = (flags: number, counter: number, after = Buffer.alloc(0)) => {
+    const bytes = Buffer.alloc(4);
+    bytes.writeUInt32BE(counter);
+    return Buffer.concat([sha256(new URL(origin).hostname), Buffer.from([flags]), bytes, after]);
+  };
+  const clientData = (type: string, challenge: string, at: string) => Buffer.from(JSON.stringify({ type, challenge, origin: at, crossOrigin: false }));
+  return {
+    id,
+    create: (challenge: string) => {
+      const length = Buffer.alloc(2);
+      length.writeUInt16BE(raw.length);
+      // Flags: user present, user verified, and a new credential follows. The device model is all zeros, as with "none".
+      const made = authData(0x45, 0, Buffer.concat([Buffer.alloc(16), length, raw]));
+      return {
+        clientData: clientData('webauthn.create', challenge, origin).toString('base64url'), authenticatorData: made.toString('base64url'),
+        publicKey: publicKey.export({ format: 'der', type: 'spki' }).toString('base64url'), algorithm: -7,
+      };
+    },
+    get: (challenge: string, { at = origin, flags = 0x05, key = privateKey as KeyObject, counter = ++count } = {}) => {
+      const data = clientData('webauthn.get', challenge, at);
+      const auth = authData(flags, counter);
+      const signature = sign('sha256', Buffer.concat([auth, sha256(data)]), key);
+      return { id, clientData: data.toString('base64url'), authenticatorData: auth.toString('base64url'), signature: signature.toString('base64url') };
+    },
+  };
+}
+
+test('a passkey signs in instead of the token and code, and nothing else gets in that way', { timeout: 60_000 }, async () => {
+  const dataDir = tempDir();
+  const origin = 'https://vantage.example.com';
+  const { code, recovery } = enroll(dataDir);
+  const port = 18_791;
+  const app = await boot(dataDir, port, code, { VANTAGE_ORIGIN: origin });
+  // Each call comes through Caddy from an address of its own, so only the throttle's own steps add up.
+  let visitor = 0;
+  const via = (address = `198.51.100.${++visitor}`) => ({ 'x-forwarded-for': address });
+  const challenge = async (address?: string) => (await app.call('POST', '/api/login/passkey/start', {}, via(address))).body.challenge as string;
+  const signIn = (body: unknown, address?: string) => app.call('POST', '/api/login/passkey', body, via(address));
+  const phone = device(origin);
+
+  assert.equal((await app.call('POST', '/api/passkeys/start', { code: recovery[0] }, via())).status, 401, 'only a signed-in browser adds one');
+  assert.equal((await app.call('POST', '/api/passkeys', { name: 'Phone', ...phone.create('made-up') }, via())).status, 401);
+  assert.equal((await signIn(phone.get(await challenge()))).status, 401, 'none saved yet');
+
+  await app.login();
+  assert.equal((await app.call('POST', '/api/passkeys/start', { code: '000000' }, via())).status, 403, 'a stolen cookie alone cannot add one');
+  const options = (await app.call('POST', '/api/passkeys/start', { code: recovery[1] }, via())).body;
+  assert.equal(options.rp.id, 'vantage.example.com');
+  assert.equal(options.authenticatorSelection.userVerification, 'required');
+  assert.equal(options.attestation, 'none');
+  const made = phone.create(options.challenge);
+  assert.equal((await app.call('POST', '/api/passkeys', { name: 'Phone', ...made }, via())).status, 200);
+  assert.equal((await app.call('POST', '/api/passkeys', { name: 'Phone again', ...made }, via())).status, 400, 'its challenge worked once');
+  const [saved] = (await app.call('GET', '/api/passkeys')).body;
+  assert.equal(saved.name, 'Phone');
+  assert.equal(saved.id, phone.id, 'the ID is the one inside what the device signed');
+
+  const first = await signIn(phone.get(await challenge()));
+  assert.equal(first.status, 200);
+  const cookie = first.headers.get('set-cookie')!.split(';')[0]!;
+  assert.match(first.headers.get('set-cookie')!, /HttpOnly; SameSite=Strict; Max-Age=\d+; Secure/);
+  assert.equal((await app.call('GET', '/api/state', undefined, { cookie })).status, 200, 'the cookie it set works');
+
+  const refused = async (body: unknown, why: RegExp, message: string) => {
+    const { status, headers, body: answer } = await signIn(body);
+    assert.equal(status, 401, message);
+    assert.equal(headers.get('set-cookie'), null, message);
+    assert.match(answer.error, why, message);
+  };
+  await refused(phone.get(await challenge(), { at: 'https://evil.example.com' }), /another site/, 'a page elsewhere');
+  await refused(phone.get(randomBytes(32).toString('base64url')), /expired or was already used/, 'a challenge Vantage never gave');
+  const once = await challenge();
+  assert.equal((await signIn(phone.get(once))).status, 200);
+  await refused(phone.get(once), /expired or was already used/, 'a challenge used before');
+  await refused(device(origin).get(await challenge()), /does not know this passkey/, 'a passkey never added');
+  await refused(phone.get(await challenge(), { flags: 0x01 }), /check that it was you/, 'a device that did not verify the user');
+  await refused(phone.get(await challenge(), { key: generateKeyPairSync('ec', { namedCurve: 'P-256' }).privateKey }), /did not work/, 'a bad signature');
+  await refused(phone.get(await challenge(), { counter: 1 }), /copied/, 'a count that does not go up');
+  await refused({ ...phone.get(await challenge()), signature: undefined }, /"signature" is missing/, 'no signature at all');
+
+  for (let i = 0; i < 5; i++) assert.equal((await signIn(device(origin).get(await challenge()), '203.0.113.50')).status, 401);
+  assert.equal((await signIn(phone.get(await challenge()), '203.0.113.50')).status, 429, 'an address that keeps failing waits, even with a real passkey');
+  assert.equal((await app.call('POST', '/api/login/passkey/start', {}, via('203.0.113.50'))).status, 429);
+  assert.equal((await signIn(phone.get(await challenge()))).status, 200, 'other addresses are not held up');
+
+  // Over an SSH tunnel there is no Caddy, and the page is wherever the browser says it is, as long as that is a name.
+  assert.equal((await fetch(`http://127.0.0.1:${port}/api/login/passkey/start`, { method: 'POST' })).status, 400, 'not on an IP address');
+  assert.equal((await (await fetch(`http://localhost:${port}/api/login/passkey/start`, { method: 'POST' })).json() as { rpId: string }).rpId, 'localhost');
+
+  assert.equal((await app.call('DELETE', `/api/passkeys/${phone.id}`)).status, 200);
+  assert.equal((await app.call('GET', '/api/state', undefined, { cookie })).status, 401, 'removing one signs out the other browsers');
+  assert.equal((await app.call('GET', '/api/state')).status, 200, 'but not this one');
+  await refused(phone.get(await challenge()), /does not know this passkey/, 'a removed passkey');
+  assert.equal(await app.stop('SIGTERM'), 0);
+});
+
+/** Chromium with a passkey device of its own (DevTools' virtual authenticator), and a way to run code in its page. */
+async function chromium() {
+  const home = tempDir();
+  const child = spawn('/usr/bin/chromium', [
+    '--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--no-first-run', `--user-data-dir=${home}/profile`,
+    '--remote-debugging-port=0', '--host-resolver-rules=MAP vantage.localhost 127.0.0.1', 'about:blank',
+  ], { env: { ...process.env, HOME: home }, stdio: ['ignore', 'ignore', 'pipe'] });
+  const url = await new Promise<string>((resolve) => {
+    let text = '';
+    child.stderr.on('data', (chunk) => { text += chunk; const found = /ws:\/\/\S+/.exec(text); if (found) resolve(found[0]); });
+  });
+  const socket = new WebSocket(url);
+  await new Promise((resolve) => socket.addEventListener('open', resolve, { once: true }));
+  const waiting = new Map<number, (message: any) => void>();
+  let next = 0;
+  socket.addEventListener('message', ({ data }) => { const message = JSON.parse(String(data)); waiting.get(message.id)?.(message); });
+  const send = (method: string, params = {}, sessionId?: string) => new Promise<any>((resolve, reject) => {
+    const id = ++next;
+    waiting.set(id, (message) => (message.error ? reject(new Error(message.error.message)) : resolve(message.result)));
+    socket.send(JSON.stringify({ id, method, params, sessionId }));
+  });
+  const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  const page = (method: string, params = {}) => send(method, params, sessionId);
+  await page('WebAuthn.enable');
+  await page('WebAuthn.addVirtualAuthenticator', { options: {
+    protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
+  } });
+  const run = async (expression: string) => {
+    const { result, exceptionDetails } = await page('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+    return result.value;
+  };
+  return {
+    run,
+    goto: (address: string) => page('Page.navigate', { url: address }),
+    until: async (expression: string) => {
+      for (let tries = 0; !(await run(expression).catch(() => false)); tries++) {
+        assert.ok(tries < 100, `timed out waiting for ${expression}`);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    },
+    close: () => { socket.close(); child.kill(); },
+  };
+}
+
+test('in a real browser: add a passkey under Settings, sign out, and sign in with it', { skip: !existsSync('/usr/bin/chromium') || process.getuid?.() !== 0, timeout: 60_000 }, async () => {
+  const dataDir = tempDir();
+  const { code } = enroll(dataDir);
+  const port = 18_792;
+  const app = await boot(dataDir, port, code);
+  const browser = await chromium();
+  const click = (selector: string, label: string) => browser.until(`(() => {
+    const button = [...document.querySelectorAll(${JSON.stringify(selector)})].find((node) => node.textContent === ${JSON.stringify(label)} && !node.disabled);
+    button?.click();
+    return !!button;
+  })()`);
+  const type = (placeholder: string, value: string) => browser.run(`document.querySelector('#pane input[placeholder=${JSON.stringify(placeholder)}]').value = ${JSON.stringify(value)}`);
+
+  await browser.goto(`http://127.0.0.1:${port}/`);
+  await browser.until(`!document.getElementById('login').hidden`);
+  assert.equal(await browser.run(`document.getElementById('passkey').hidden`), true, 'no passkeys on an IP address');
+
+  // Through an SSH tunnel, at a name instead.
+  await browser.goto(`http://vantage.localhost:${port}/`);
+  await browser.until(`!document.getElementById('login').hidden && !document.getElementById('passkey').hidden`);
+  await browser.run(`document.getElementById('token').value = ${JSON.stringify(TOKEN)}; document.getElementById('code').value = ${JSON.stringify(code())}`);
+  await click('#login-form button', 'Sign in');
+  await browser.until(`!document.getElementById('app').hidden`);
+  await click('#open-settings', 'Settings');
+  await click('#tabs button', 'Account');
+  await browser.until(`!!document.querySelector('#pane input[placeholder="My phone"]')`);
+  await type('My phone', 'Laptop');
+  await type('123456', code());
+  await click('#pane button', 'Add a passkey');
+  await browser.until(`document.getElementById('pane').textContent.includes('Laptop')`);
+  assert.equal(await browser.run(`document.querySelector('#pane .error:not(:empty)')?.textContent ?? ''`), '');
+
+  await click('#pane button', 'Sign out');
+  await browser.until(`!document.getElementById('login').hidden`);
+  await click('#login-form button', 'Sign in with a passkey');
+  await browser.until(`!document.getElementById('app').hidden`);
+  assert.equal(await browser.run(`document.querySelector('#login .error').textContent`), '');
+  const [saved] = await browser.run(`fetch('/api/passkeys').then((response) => response.json())`);
+  assert.equal(saved.name, 'Laptop');
+  assert.ok(saved.usedAt, 'it was the passkey that signed in');
+  browser.close();
+  assert.equal(await app.stop('SIGTERM'), 0);
 });
 
 test('it refuses to start without real secrets', async () => {
