@@ -41,9 +41,9 @@ Last updated 2026-12-18. The design and its reasons are in [ARCHITECTURE.md](ARC
 
 The latest release, installed over the previous one with the one-line installer on Ubuntu 26.04:
 
-- The update kept the data, the token and two-step sign-in, and the service came back healthy with no errors in its log.
-- In a container from the image it built, with production's privileges, all 80 tests passed and none were skipped. That includes the real browser: a login that survives a restart, typing into a page, the bot reading the page through the add-on, and the bot turned away while the user holds the browser.
-- Over public HTTPS, the browser's live view and speech to text refused a visitor who was not signed in. A forged sign-in return from an app got the "Not connected" page.
+- The update kept the settings and two-step sign-in: the persona picked at setup became the first bot, Amadeus. The live server holds no chats yet, so none were there to keep. The service came back healthy with no errors in its log.
+- In a container from the image it built, with production's privileges, all 107 tests passed and none were skipped. That includes the real browser over its pipe with no port open, CAPTCHA pages answered through a stand-in service, and a passkey added and used in Chromium.
+- Over public HTTPS, the browser's live view, speech in both directions, passkeys, workflows, bots and the CAPTCHA settings all refused a visitor who was not signed in. An unknown webhook got 404. Passkey sign-in offered the site's own name as the one its passkeys belong to.
 - Not checked live: anything that needs a model, since none was reachable for this run, and anything behind the owner's own sign-in.
 
 With a local open model (Qwen4 35B-A3B, reached through an SSH tunnel) driving a throwaway instance built from the image the installer builds:
