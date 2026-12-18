@@ -68,6 +68,20 @@ export function pieces(text: string, max: number): string[] {
   return out;
 }
 
+/** A header row, a row of dashes, and the rows below, each with a pipe. */
+const TABLE = /^[^\n]*\|[^\n]*\n(?=[^\n]*\|)(?=[^\n]*-)[ |:-]+(?=\n|$)(?:\n[^\n]*\|[^\n]*)*/gm;
+
+/** Markdown tables as aligned columns in a code block, for apps that show no tables. */
+export function monospaceTables(markdown: string): string {
+  return markdown.split(/(```[\s\S]*?```)/g).map((part, index) => (index % 2 ? part : part.replace(TABLE, (table) => {
+    const rows = table.split('\n').filter((_, line) => line !== 1)
+      .map((line) => line.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim().replace(/\*\*|`/g, '')));
+    // shortcut: widths count characters, so wide letters such as Chinese push their row out of line.
+    const widths = rows[0]!.map((_, column) => Math.max(...rows.map((row) => row[column]?.length ?? 0)));
+    return `\`\`\`\n${rows.map((row) => widths.map((width, column) => (row[column] ?? '').padEnd(width)).join('  ').trimEnd()).join('\n')}\n\`\`\``;
+  }))).join('');
+}
+
 export function surface<C extends ChatChannel>(notifier: Notifier, origin: string, channel: C, title: string, connect: (core: Core<C>) => Adapter): Plugin {
   return {
     name: channel,

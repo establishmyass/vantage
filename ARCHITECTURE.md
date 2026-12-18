@@ -214,7 +214,7 @@ The agent does have open internet access and can use whatever you put in its wor
 - **The browser's DevTools port is open to the bot's shell.** It listens on the loopback address, which the shell shares. A command could drive the browser without the add-on, and without the guard that pauses it while the user holds the browser. In Ask before you go, that command still asks first.
 - **On a phone the browser shows at desktop width.** It scrolls sideways.
 - **Apps without Dynamic Client Registration cannot sign in yet**, Asana and Atlassian among them. A token in the Authorization header still works for apps that take one.
-- **Telegram shows no tables.** Its HTML has none, so they come through as plain text.
+- **Telegram shows tables as aligned text.** Its HTML has none, so they come as a block in a fixed-width font. Wide letters, such as Chinese, push their row out of line.
 - **No speech out.** Replies are text, in the app and in Telegram.
 - **Rollback restores the program, not the database.** Migrations only add, so the previous version can still read it. Keep it that way.
 - **`node:sqlite` is a release candidate** in Node 26. It sits behind `store.ts`, so it can be replaced in one place.

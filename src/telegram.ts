@@ -1,7 +1,7 @@
 import { errorText, log } from './log.ts';
 import { telegramCall, type Notifier } from './notify.ts';
 import type { Plugin } from './plugins.ts';
-import { pieces, surface, type Attachment } from './surface.ts';
+import { monospaceTables, pieces, surface, type Attachment } from './surface.ts';
 
 /** Talk to the bot from Telegram, through its Bot API and long polling. What all chat apps share is in surface.ts. */
 
@@ -15,10 +15,10 @@ type Update = { update_id: number; message?: Message; callback_query?: { id: str
 const POLL_SECONDS = 25;
 const MAX_TEXT = 4000;
 
-/** The Markdown the bot writes, as the little HTML Telegram shows. */
+/** The Markdown the bot writes, as the little HTML Telegram shows. Tables become aligned columns, since it has none. */
 export function telegramHtml(markdown: string): string {
   const escape = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return markdown.split(/(```[\s\S]*?```)/g).map((part) => {
+  return monospaceTables(markdown).split(/(```[\s\S]*?```)/g).map((part) => {
     if (/^```[\s\S]*```$/.test(part)) return `<pre>${escape(part.slice(3, -3).replace(/^[\w+-]*\n/, ''))}</pre>`;
     return escape(part)
       .replace(/`([^`\n]+)`/g, '<code>$1</code>')
