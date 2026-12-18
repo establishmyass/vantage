@@ -52,10 +52,11 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/addons.ts` | Ready-made MCP servers (browser, Linear, Notion, Sentry, Vercel, Supabase, trading, payments, GitHub), set up with a form. |
 | `src/browser.ts` | The one Chromium: starts it, streams its screen, passes the user's input, decides who holds it, and lets the browser add-on in. |
 | `src/websocket.ts` | The server end of a WebSocket, small enough to read, for local programs that speak one. |
+| `src/captcha.ts` | CAPTCHAs on the browser's page, answered by 2Captcha, CapSolver or Anti-Captcha. |
 | `src/telegram.ts` | Chat over Telegram: pairing, messages, files, voice notes, and cards with buttons. |
 | `src/voice.ts` | Speech to text and back through any service with OpenAI's audio API, and the sound of the last 200 replies read aloud. |
 | `src/files.ts` | Uploads into the workspace and downloads from it, as the agent's user. |
-| `src/secrets.ts` | Passwords and keys the bot uses by name, filled in as a tool runs and masked in what comes back. |
+| `src/secrets.ts` | Passwords and keys the bot uses by name, filled in as a tool runs and masked in what comes back. Also the current code of an authenticator key. |
 | `skills/` | Skills that ship with Vantage, in the Agent Skills format. |
 | `src/persona.ts` | The system prompt: Amadeus or a blank slate, then the working principles. |
 | `src/setup.ts` | The setup questions in the terminal, then the access token and two-step sign-in. |
@@ -111,7 +112,7 @@ Two things do not ask. Tools marked `safe` only touch Vantage's own notes, sched
 
 **Guards.** A plugin can turn a tool call away before the permission check, with a reason the model reads. The browser uses one: while the user holds it, the bot's browser tools are refused, and the bot hears when it comes back.
 
-**Secrets.** A tool input names a secret as `{{secret:NAME}}`. The person approving the call sees the name. The value goes in only as the tool runs, and in the result the value, URL-encoded or in base64, turns back into the name. So the model never reads it, and neither does the reviewer.
+**Secrets.** A tool input names a secret as `{{secret:NAME}}`. The person approving the call sees the name. The value goes in only as the tool runs, and in the result the value, URL-encoded or in base64, turns back into the name. So the model never reads it, and neither does the reviewer. A secret that holds an authenticator key, in base32 or as an `otpauth://` address with its digits, period and algorithm, also works as `{{totp:NAME}}`: the current code goes in, and it is masked in results for five minutes, by which time it no longer works.
 
 ## Long runs
 
@@ -170,6 +171,7 @@ The built-in plugins, beyond the loop's own tools:
 | `workflows` | `workflow_save`, `workflow_list`, `workflow_run` | Each step asks for itself, like any call |
 | `secrets` | `secret_request`, `secret_list` | No. A request shows a masked field, and the bot learns only that it was saved |
 | `computer` | `browser_handoff` | No. It gives the browser to the user and waits |
+| `captcha` | `browser_captcha` | Yes. It spends money at the solving service and acts on a site |
 | `telegram` | None. It carries the chat to Telegram and back | |
 
 **Routines.** A routine is a prompt and what starts it: a time, a changed page, new mail, or a call to `/hooks/<id>`. Vantage checks pages and the inbox itself, so a quiet check costs no model call. What a page, mail or caller sent enters the chat as context next to the prompt, never as the user's words, so the reviewer does not take it for the user's wish. A webhook's key is a bearer token, `?key=`, or a GitHub signature of the body, compared in constant time. The model never sees it.
@@ -177,6 +179,8 @@ The built-in plugins, beyond the loop's own tools:
 **Workflows.** `workflow_save` names tool calls by their ids, and Vantage copies their input from the stored transcript, so nothing is retyped and nothing is made up. Only calls that succeeded and that used one of Vantage's own tools can be steps. Each literal value the bot names becomes `{{param}}` everywhere it appears, longest first. `{{secret:NAME}}` is left as it is, and a secret's value typed out in a call is saved as its name. `workflow_run` fills in the arguments and hands each step to `PluginHost.run`, so it passes the same guards and the same `Permissions.allow` as any call, with "Workflow" as the one asking. Steps wait for each other however long they take, and the first failure ends the run. A routine that runs a workflow puts it in `workflow_queue` in the same transaction that records the run, and the plugin starts it within a second. Its chat is not woken unless a step fails. Then the chat gets what happened, apart from the routine's own words as with a webhook's body, and the user gets an alert. A run cut off by a restart is reported the same way, never run again, since some of its steps may have taken effect.
 
 **The browser.** One Chromium runs as the MCP user, with a profile in that user's home, so logins last. It opens no port. It speaks DevTools over a pipe that only the kernel holds, and the kernel lets the browser add-on in at a WebSocket address of its own: the loopback, a random port, and a random 256-bit path. The address reaches the add-on in its environment, which other users cannot read, and never in its arguments, which they can. So the shell can find the port but cannot get in, and nothing drives the browser past the guard that pauses the bot while the user holds it. Each connection works in a session of its own on the browser, so its commands, sessions and events never mix with the kernel's, and when it leaves, what it set up goes with it. While the user holds the browser, the kernel also turns away the add-on's typing, clicks and page loads. Another MCP server can join the same browser by naming `{{browser}}` as a value in its `env`. The app's view is a screencast of JPEG frames over server-sent events. Clicks, scrolls and keys go back as DevTools input events, and only while the user holds the browser. Chromium is closed over DevTools before it is killed, so its cookies reach the disk, and it starts again on the next call after a crash.
+
+**CAPTCHAs.** `browser_captcha` finds the site key on the bot's page over DevTools: a `data-sitekey` attribute, the address of the widget's frame, or the `render=` key of reCAPTCHA v3. It sends the key and the page's address to the service the user picked, through the createTask and getTaskResult JSON API the three share, and asks every five seconds for up to three minutes. The answer goes into `g-recaptcha-response` or `cf-turnstile-response`, and the widget's callback runs, named by `data-callback` or found in reCAPTCHA's own settings. For v3 the page's next `grecaptcha.execute` returns it. The service's key is sealed in the vault. Without a service, or when it fails, the tool says so and the bot hands the browser over.
 
 **Apps that need a sign-in.** For a remote MCP server that answers 401, Vantage follows the MCP authorization spec: it finds the app's sign-in server, registers itself there (Dynamic Client Registration), and sends the user to sign in with PKCE. The tokens are sealed in the vault for that server and address. The app sends the browser back to `/connectors/callback`. That page needs no session, because the cookie is SameSite=Strict and does not come along on a trip from another site. A one-time `state` stands in for it, compared in constant time.
 
@@ -217,6 +221,8 @@ The agent does have open internet access and can use whatever you put in its wor
 - **Schedules are intervals**, not calendar rules. A daily task drifts by an hour when the clocks change.
 - **MCP servers share the browser's user.** Any MCP server you add could read the browser's profile, its logins, and the add-on's address. Add only servers you trust.
 - **On a phone the browser shows at desktop width.** It scrolls sideways.
+- **Some CAPTCHAs still go to the user.** hCaptcha, which none of the three services lists any more, reCAPTCHA Enterprise, Cloudflare's full-page check, and widgets inside another site's frame. reCAPTCHA v3 is solved without the page's action name and at a score of 0.7, which a strict site may turn down.
+- **Sign-in codes are time-based only.** Counter-based (HOTP) keys and Steam's codes do not work.
 - **Apps without Dynamic Client Registration cannot sign in yet**, Asana and Atlassian among them. A token in the Authorization header still works for apps that take one.
 - **Telegram shows no tables.** Its HTML has none, so they come through as plain text.
 - **Reading aloud stops after about 4,000 characters**, at the end of a sentence, and leaves code out. The rest is only in the text.

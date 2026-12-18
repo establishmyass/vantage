@@ -7,6 +7,7 @@ import { addAddon, addConnector, addonsView, removeAddon } from './addons.ts';
 import type { Agent } from './agent.ts';
 import type { Agents } from './agents.ts';
 import type { Browser, Input } from './browser.ts';
+import { captchaView, saveCaptcha } from './captcha.ts';
 import { MAX_AUDIO, saveSpeech, saveVoice, speakMessage, speechSetup, speechView, SPOKEN, transcribe, voiceSetup, voiceView } from './voice.ts';
 import type { Config } from './config.ts';
 import { fileSize, MAX_PICTURE, MAX_UPLOAD, pictureType, readWorkspaceFile, saveUpload, streamWorkspaceFile, workspacePath } from './files.ts';
@@ -394,7 +395,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     }],
     ['GET', /^\/api\/tools$/, () => {
       const { password: _, ...account } = emailAccount(store) ?? ({} as Partial<Account>);
-      return { search: { brave: !!braveKey(store) }, voice: voiceView(store), speech: speechView(store), email: account.address ? account : null, addons: addonsView(mcp.config()), servers: mcp.status(), skills: listSkills(config.dataDir) };
+      return { search: { brave: !!braveKey(store) }, voice: voiceView(store), speech: speechView(store), captcha: captchaView(store), email: account.address ? account : null, addons: addonsView(mcp.config()), servers: mcp.status(), skills: listSkills(config.dataDir) };
     }],
     ['PUT', /^\/api\/tools\/voice$/, async ({ body }) => {
       if (body.off === true) return void store.setSecret('voice', '');
@@ -405,6 +406,12 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       if (body.off === true) return void store.setSecret('speech', '');
       await saveSpeech(store, { url: optionalText(body, 'url'), key: optionalText(body, 'key'), model: optionalText(body, 'model'), voice: optionalText(body, 'voice') })
         .catch((error) => { throw new HttpError(400, errorText(error)); });
+    }],
+    ['PUT', /^\/api\/tools\/captcha$/, async ({ body }) => {
+      if (body.off === true) return void store.setSecret('captcha', '');
+      const balance = await saveCaptcha(store, { service: optionalText(body, 'service'), key: optionalText(body, 'key') })
+        .catch((error) => { throw new HttpError(400, errorText(error)); });
+      return { balance };
     }],
     ['PUT', /^\/api\/tools\/search$/, async ({ body }) => {
       if (body.off === true) return void store.setSecret('brave_search', '');

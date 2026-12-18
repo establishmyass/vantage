@@ -20,13 +20,13 @@ function unbase32(text: string): Buffer {
   return Buffer.from((bits.match(/.{8}/g) ?? []).map((byte) => parseInt(byte, 2)));
 }
 
-/** The code for one 30-second step. */
-export function totp(secret: string, step: number): string {
+/** The code for one step. Sign-in here uses the defaults. Other sites' keys may ask for more digits or another hash. */
+export function totp(secret: string, step: number, digits = 6, algorithm = 'sha1'): string {
   const counter = Buffer.alloc(8);
   counter.writeBigUInt64BE(BigInt(step));
-  const mac = createHmac('sha1', unbase32(secret)).update(counter).digest();
+  const mac = createHmac(algorithm, unbase32(secret)).update(counter).digest();
   const offset = mac[mac.length - 1]! & 0xf;
-  return String((mac.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, '0');
+  return String((mac.readUInt32BE(offset) & 0x7fffffff) % 10 ** digits).padStart(digits, '0');
 }
 
 export const stepAt = (ms: number) => Math.floor(ms / 1000 / STEP_S);
