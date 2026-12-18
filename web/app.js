@@ -192,6 +192,7 @@ function connect() {
     if (snapshot.partial.text) addDelta({ type: 'text', text: snapshot.partial.text });
     setRunning(snapshot.running, snapshot.since, snapshot.status);
     $('scroller').scrollTop = $('scroller').scrollHeight;
+    if (!snapshot.running) readVoiced();
   });
   source.addEventListener('session', (event) => {
     const update = JSON.parse(event.data);
@@ -202,6 +203,7 @@ function connect() {
       else if (update.type === 'running') setRunning(update.running, update.since);
       else if (update.type === 'status') setRunning(running, undefined, update);
     });
+    if (update.type === 'running' && !update.running) readVoiced();
   });
   source.addEventListener('approvals', (event) => {
     approvals = JSON.parse(event.data);
@@ -244,7 +246,7 @@ const gist = (input) => {
 
 const FAILED = new Set(['error', 'refusal']);
 
-function addMessage({ message }) {
+function addMessage({ id, message }) {
   const transcript = $('transcript');
   clearLive();
   transcript.querySelectorAll('.retry').forEach((button) => button.remove());
@@ -256,9 +258,10 @@ function addMessage({ message }) {
     transcript.append(notice);
     return;
   }
+  let said;
   for (const block of message.content) {
     if (block.type === 'text') {
-      transcript.append(message.role === 'user' ? el('div', { className: 'user', textContent: block.text }) : prose(block.text));
+      transcript.append(message.role === 'user' ? el('div', { className: 'user', textContent: block.text }) : said = prose(block.text));
     } else if (block.type === 'image') {
       transcript.append(el('a', { className: 'picture', href: fileUrl(block.path), target: '_blank' }, el('img', { src: fileUrl(block.path), alt: block.path.split('/').at(-1) })));
     } else if (block.type === 'context' && block.label === 'Attached') {
@@ -278,6 +281,65 @@ function addMessage({ message }) {
       row?.append(el('pre', { textContent: block.text }));
     }
   }
+  if (said && state.settings.speech) {
+    const button = el('button', { type: 'button', className: 'text-button', textContent: 'Listen' });
+    button.onclick = () => {
+      unlock();
+      act(() => listen(id, button));
+    };
+    said.append(button);
+    if (voiced) voiced.reply = () => listen(id, button);
+  }
+}
+
+// Reading aloud: a Listen button on each reply, and the answer to something said out loud plays by itself.
+// One player for the page: once a tap has started it, a phone lets it play later without one.
+const player = new Audio();
+/** The button of the reply being read. */
+let reading;
+/** The chat waiting for an answer to what was said out loud, and how to read its newest reply. */
+let voiced;
+
+function stopReading() {
+  if (!reading) return;
+  reading.textContent = 'Listen';
+  reading = undefined;
+  player.pause();
+  URL.revokeObjectURL(player.src);
+  player.removeAttribute('src');
+  player.load();
+}
+player.onended = stopReading;
+
+/** Called in a tap: starts the empty player, which is what lets a phone play a reply that arrives later. */
+const unlock = () => { if (!reading) player.play().catch(() => {}); };
+
+/** Plays a reply, or stops it when it is the one playing. */
+async function listen(id, button) {
+  const again = reading === button;
+  stopReading();
+  if (again) return;
+  reading = button;
+  button.textContent = 'Stop';
+  try {
+    const response = await fetch('/api/speech', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ messageId: id }) });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? `The server answered ${response.status}.`);
+    const audio = await response.blob();
+    if (reading !== button) return;
+    player.src = URL.createObjectURL(audio);
+    await player.play();
+  } catch (error) {
+    if (reading === button) stopReading();
+    throw error;
+  }
+}
+
+/** Once the bot is done, reads its last reply to what was said out loud. */
+function readVoiced() {
+  const read = voiced?.reply;
+  if (!read) return;
+  voiced = undefined;
+  act(read);
 }
 
 function clearLive() {
@@ -519,6 +581,8 @@ function route() {
   const id = location.hash.match(/^#\/c\/([\w-]+)$/)?.[1] ?? null;
   current = id;
   live = undefined;
+  if (voiced?.session !== id) voiced = undefined;
+  stopReading();
   setRunning(false);
   $('transcript').replaceChildren();
   if (!id) showWelcome();
@@ -675,9 +739,13 @@ async function upload(sessionId, file) {
 
 // Voice: speak instead of typing. The words land in the box, to read over before sending.
 let recorder;
+/** Whether the words in the box came from the microphone, so the answer is read aloud. */
+let fromMicrophone = false;
 const renderVoice = () => { $('record').hidden = !state.settings.voice || !window.MediaRecorder; };
 $('record').onclick = () => act(async () => {
   if (recorder) return recorder.stop();
+  stopReading();
+  unlock();
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => {
     throw new Error('Vantage cannot use the microphone. Allow it in the browser’s settings for this site.');
   });
@@ -709,6 +777,7 @@ $('record').onclick = () => act(async () => {
       if (!result.text) throw new Error('No words came through. Try again closer to the microphone.');
       input.value = [input.value.trim(), result.text].filter(Boolean).join(' ');
       fit();
+      fromMicrophone = true;
       input.focus();
     } finally {
       input.placeholder = placeholder;
@@ -719,6 +788,7 @@ $('record').onclick = () => act(async () => {
 });
 
 function fit() {
+  if (!input.value.trim()) fromMicrophone = false;
   input.style.height = 'auto';
   input.style.height = `${input.scrollHeight}px`;
   updateSend();
@@ -735,7 +805,9 @@ $('composer').onsubmit = async (event) => {
   event.preventDefault();
   const text = input.value.trim();
   const sending = attachments;
+  const spoken = fromMicrophone && state.settings.speech;
   if ((!text && !sending.length) || $('send').disabled) return;
+  if (spoken) unlock();
   input.value = '';
   attachments = [];
   renderAttachments();
@@ -743,6 +815,7 @@ $('composer').onsubmit = async (event) => {
   const sent = await act(async () => {
     let id = current;
     if (!id) id = (await api('POST', '/sessions', { ...pickedModel(), mode: nextMode })).id;
+    if (spoken) voiced = { session: id };
     const files = [];
     for (const file of sending) files.push(await upload(id, file));
     await api('POST', `/sessions/${id}/messages`, { text, ...(files.length && { files }) });
@@ -754,6 +827,7 @@ $('composer').onsubmit = async (event) => {
     attachments = sending;
     renderAttachments();
     fit();
+    fromMicrophone = spoken;
   }
 };
 $('stop').onclick = () => act(() => api('POST', `/sessions/${current}/stop`));
@@ -1407,7 +1481,8 @@ async function toolsPane() {
       brave ? [['Remove key', async () => { await api('PUT', '/tools/search', { off: true }); reopen(); }]] : []));
 
   const voice = tools.voice;
-  const speech = block('voice', 'Voice', voice ? voice.model : 'Off', !!voice,
+  const aloud = tools.speech;
+  const speech = block('voice', 'Voice', voice || aloud ? 'On' : 'Off', !!(voice || aloud),
     el('p', { textContent: 'Speak instead of typing, in the app and with voice notes in Telegram. Any service with OpenAI’s speech-to-text API works: OpenAI with gpt-4o-mini-transcribe, Groq at https://api.groq.com/openai/v1 with whisper-large-v3-turbo, or a Whisper server of your own.' }),
     form('voice', [
       input('url', 'Address', { type: 'url', required: true, value: voice?.url ?? 'https://api.openai.com/v1' }),
@@ -1422,6 +1497,25 @@ async function toolsPane() {
       await api('PUT', '/tools/voice', { off: true });
       state.settings.voice = false;
       renderVoice();
+      reopen();
+    }]] : []),
+    el('p', { textContent: 'Hear replies read aloud. Each reply gets a Listen button, and the answer to something you said out loud plays by itself, here and as a voice note in Telegram. Any service with OpenAI’s text-to-speech API works: Kokoro-FastAPI on a server of your own, with the model kokoro and a voice such as af_heart, or OpenAI with gpt-4o-mini-tts and a voice such as coral, until OpenAI retires it in January 2027.' }),
+    form('voice:speech', [
+      input('url', 'Address', { type: 'url', required: true, value: aloud?.url ?? voice?.url ?? 'https://api.openai.com/v1' }),
+      input('key', 'API key', { type: 'password', placeholder: aloud?.key ? saved : 'Leave empty to use the key above for the same address' }),
+      el('div', { className: 'pair' },
+        input('model', 'Model', { required: true, value: aloud?.model ?? '', placeholder: 'kokoro' }),
+        input('voice', 'Voice', { required: true, value: aloud?.voice ?? '', placeholder: 'af_heart' })),
+    ], aloud ? 'Save' : 'Turn on', async (values) => {
+      await api('PUT', '/tools/speech', values);
+      state.settings.speech = true;
+      connect();
+      reopen('voice:speech', 'It works. Each reply has a Listen button now.');
+    }, aloud ? [['Turn off', async () => {
+      await api('PUT', '/tools/speech', { off: true });
+      state.settings.speech = false;
+      stopReading();
+      connect();
       reopen();
     }]] : []));
 

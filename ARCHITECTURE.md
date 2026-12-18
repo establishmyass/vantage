@@ -52,7 +52,7 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/addons.ts` | Ready-made MCP servers (browser, Linear, Notion, Sentry, Vercel, Supabase, trading, payments, GitHub), set up with a form. |
 | `src/browser.ts` | The one Chromium: starts it, streams its screen, passes the user's input, and decides who holds it. |
 | `src/telegram.ts` | Chat over Telegram: pairing, messages, files, voice notes, and cards with buttons. |
-| `src/voice.ts` | Speech to text through any service with OpenAI's transcription API. |
+| `src/voice.ts` | Speech to text and back through any service with OpenAI's audio API, and the sound of the last 200 replies read aloud. |
 | `src/files.ts` | Uploads into the workspace and downloads from it, as the agent's user. |
 | `src/secrets.ts` | Passwords and keys the bot uses by name, filled in as a tool runs and masked in what comes back. |
 | `skills/` | Skills that ship with Vantage, in the Agent Skills format. |
@@ -218,7 +218,8 @@ The agent does have open internet access and can use whatever you put in its wor
 - **On a phone the browser shows at desktop width.** It scrolls sideways.
 - **Apps without Dynamic Client Registration cannot sign in yet**, Asana and Atlassian among them. A token in the Authorization header still works for apps that take one.
 - **Telegram shows no tables.** Its HTML has none, so they come through as plain text.
-- **No speech out.** Replies are text, in the app and in Telegram.
+- **Reading aloud stops after about 4,000 characters**, at the end of a sentence, and leaves code out. The rest is only in the text.
+- **A reply plays by itself only after a tap.** Browsers, and phones most of all, allow sound only once the page was tapped. So the app starts its player, silent, when you tap the microphone or send. It has not been tried on a phone yet.
 - **Rollback restores the program, not the database.** Migrations only add, so the previous version can still read it. Keep it that way.
 - **Workflow parameters are text.** A number or a true/false in a step stays as it was saved.
 - **A routine's workflow does not see what started it.** A changed page, new mail or a webhook's body reach prompt routines only.

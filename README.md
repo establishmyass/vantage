@@ -11,7 +11,7 @@ A personal AI agent that runs around the clock on your own server. You talk to i
 - **Workflows.** A chore the bot did once runs again without a model: the same steps every time, at no cost, by hand or from a routine.
 - **A browser you can watch.** One Chromium that keeps its logins. Watch the bot work, take over for a sign-in, a code or a CAPTCHA, and hand it back.
 - **Your apps.** Linear, Notion, Sentry, Vercel, Supabase or any MCP server, with a Sign in button for apps that ask. Web search and reading, one mailbox, GitHub, Stripe, and stock trading through Alpaca (play money until you switch).
-- **From anywhere.** The web app installs on a phone. Telegram works like the app, with buttons for every question. Speak instead of typing, in either.
+- **From anywhere.** The web app installs on a phone. Telegram works like the app, with buttons for every question. Speak instead of typing, in either, and hear the answer.
 - **Files and secrets.** Attach files and pictures, and download what the bot makes. It uses passwords and keys without seeing them.
 - **Skills.** Four ship with it, and the bot saves its own as it learns.
 - **It tells you.** By Telegram, email, webhook or text message, when it waits for your answer, hits an error or gets stuck, and when a routine finds something.
@@ -126,6 +126,7 @@ Under Settings, Tools.
   - **GitHub**: [GitHub's MCP server](https://github.com/github/github-mcp-server), with a personal access token.
 - **Secrets**: passwords and keys the bot can use but never sees. When it needs one, it puts a masked field in the chat. It writes `{{secret:NAME}}` in a tool's input, the value goes in only as the tool runs, and it is masked again in what comes back. Add-on settings can name secrets the same way.
 - **Voice**: any speech-to-text service with OpenAI's API, such as OpenAI, Groq or a Whisper server of your own. Then a microphone shows next to the message box, and Telegram voice notes work.
+- **Reading aloud**: any text-to-speech service with OpenAI's API, such as [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI) on a server of your own, or OpenAI until it [retires its speech models](https://developers.openai.com/api/docs/deprecations) on 6 January 2027. Name a model and a voice. When it is the same address as speech to text, it uses the same key. Then each reply has a Listen button. The answer to something you said out loud plays by itself, and a tap stops it. A voice note in Telegram gets a voice note back, after the written reply. Code is left out, links are read by their text, and a long reply stops after about 4,000 characters.
 - **Skills** in the [Agent Skills](https://agentskills.io/specification) format: a folder with a `SKILL.md`. Four come with Vantage. The bot saves its own in `/data/skills` when it works out a better way, and loads one before a task it fits.
 
 ## Routines

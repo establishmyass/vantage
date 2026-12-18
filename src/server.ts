@@ -7,7 +7,7 @@ import { addAddon, addConnector, addonsView, removeAddon } from './addons.ts';
 import type { Agent } from './agent.ts';
 import type { Agents } from './agents.ts';
 import type { Browser, Input } from './browser.ts';
-import { MAX_AUDIO, saveVoice, transcribe, voiceSetup, voiceView } from './voice.ts';
+import { MAX_AUDIO, saveSpeech, saveVoice, speakMessage, speechSetup, speechView, SPOKEN, transcribe, voiceSetup, voiceView } from './voice.ts';
 import type { Config } from './config.ts';
 import { fileSize, MAX_PICTURE, MAX_UPLOAD, pictureType, readWorkspaceFile, saveUpload, streamWorkspaceFile, workspacePath } from './files.ts';
 import { errorText, log } from './log.ts';
@@ -45,7 +45,8 @@ class HttpError extends Error {
 
 const HEADERS = {
   // Pictures only from here, so a reply cannot leak data by making the browser load an image from elsewhere.
-  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+  // Sound only from blobs the app made out of replies it fetched.
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'cross-origin-opener-policy': 'same-origin',
@@ -233,6 +234,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       recoveryCodes: twoFactor.recoveryLeft(),
       alerts: notifier.view(),
       voice: !!voiceSetup(store),
+      speech: !!speechSetup(store),
       rules: permissions.rules(),
     },
   });
@@ -392,11 +394,16 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     }],
     ['GET', /^\/api\/tools$/, () => {
       const { password: _, ...account } = emailAccount(store) ?? ({} as Partial<Account>);
-      return { search: { brave: !!braveKey(store) }, voice: voiceView(store), email: account.address ? account : null, addons: addonsView(mcp.config()), servers: mcp.status(), skills: listSkills(config.dataDir) };
+      return { search: { brave: !!braveKey(store) }, voice: voiceView(store), speech: speechView(store), email: account.address ? account : null, addons: addonsView(mcp.config()), servers: mcp.status(), skills: listSkills(config.dataDir) };
     }],
     ['PUT', /^\/api\/tools\/voice$/, async ({ body }) => {
       if (body.off === true) return void store.setSecret('voice', '');
       await saveVoice(store, { url: optionalText(body, 'url'), key: optionalText(body, 'key'), model: optionalText(body, 'model') })
+        .catch((error) => { throw new HttpError(400, errorText(error)); });
+    }],
+    ['PUT', /^\/api\/tools\/speech$/, async ({ body }) => {
+      if (body.off === true) return void store.setSecret('speech', '');
+      await saveSpeech(store, { url: optionalText(body, 'url'), key: optionalText(body, 'key'), model: optionalText(body, 'model'), voice: optionalText(body, 'voice') })
         .catch((error) => { throw new HttpError(400, errorText(error)); });
     }],
     ['PUT', /^\/api\/tools\/search$/, async ({ body }) => {
@@ -623,6 +630,13 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       } catch (error) {
         throw new HttpError(400, errorText(error));
       }
+    }
+    if (request.method === 'POST' && url.pathname === '/api/speech') {
+      const id = (await readJson(request)).messageId;
+      if (!Number.isSafeInteger(id)) throw new HttpError(400, 'Say which reply to read, as messageId.');
+      const audio = await speakMessage(store, id as number, 'mp3').catch((error) => { throw new HttpError(400, errorText(error)); });
+      response.writeHead(200, { ...HEADERS, 'content-type': SPOKEN.mp3, 'content-length': String(audio.length), 'cache-control': 'private, no-store' });
+      return void response.end(audio);
     }
     const download = request.method === 'GET' && /^\/api\/files\/(.+)$/.exec(url.pathname);
     if (download) {

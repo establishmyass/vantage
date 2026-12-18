@@ -119,6 +119,31 @@ function play(protocol: Protocol, response: ServerResponse, reply: Scripted, tur
   setTimeout(done, 5);
 }
 
+/**
+ * A speech service with OpenAI's audio API. It hears `heard` in any recording, and reads text aloud as its format's
+ * first bytes followed by the text itself. A voice named `nope` fails the way Kokoro-FastAPI does.
+ */
+export async function fakeSpeech(heard = 'What is on my calendar?') {
+  const requests: { path: string; auth?: string; body: any }[] = [];
+  const server = createServer(async (request, response) => {
+    const raw = await readBody(request);
+    const speaking = request.url!.endsWith('/audio/speech');
+    const body = speaking ? JSON.parse(raw) : {};
+    requests.push({ path: request.url!, auth: request.headers.authorization, body });
+    if (!speaking) return void response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ text: heard }));
+    if (body.voice === 'nope') return void response.writeHead(400, { 'content-type': 'application/json' }).end('{"detail":{"error":"validation_error","message":"Voice nope not found"}}');
+    const opus = body.response_format === 'opus';
+    response.writeHead(200, { 'content-type': opus ? 'audio/ogg' : 'audio/mpeg' }).end(`${opus ? 'OggS' : 'ID3'} ${body.input}`);
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+    requests,
+    spoken: () => requests.filter((request) => request.path.endsWith('/audio/speech')).map((request) => request.body),
+    close: () => server.close(),
+  };
+}
+
 export const tempDir = () => mkdtempSync(join(tmpdir(), 'vantage-test-'));
 
 export function openStore(dir = tempDir()): Store {

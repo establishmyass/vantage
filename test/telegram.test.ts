@@ -7,7 +7,7 @@ import { Notifier, telegramSetup } from '../src/notify.ts';
 import { shell } from '../src/plugins/shell.ts';
 import { prepareFolders } from '../src/sandbox.ts';
 import { telegram, telegramHtml } from '../src/telegram.ts';
-import { fakeModel, kernel, openStore, tempDir } from './support.ts';
+import { fakeModel, fakeSpeech, kernel, openStore, tempDir } from './support.ts';
 
 const TOKEN = '123456789:AAHtestTOKENtestTOKENtestTOKENtest';
 const OWNER = 42;
@@ -30,7 +30,7 @@ async function fakeTelegram() {
     const method = request.url!.replace(`/bot${TOKEN}/`, '');
     const ok = (result: unknown) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, result }));
     if (method === request.url) return void response.writeHead(401).end(JSON.stringify({ ok: false, description: 'Unauthorized' }));
-    const body = method === 'sendDocument' ? { multipart: raw.toString('latin1') } : JSON.parse(raw.toString() || '{}');
+    const body = request.headers['content-type']?.startsWith('multipart/') ? { multipart: raw.toString('latin1') } : JSON.parse(raw.toString() || '{}');
     if (method !== 'getUpdates') calls.push({ method, body });
     if (method === 'getMe') return ok({ username: 'vantage_test_bot' });
     if (method === 'getFile') return ok({ file_path: body.file_id === 'voice' ? 'voice/v.ogg' : 'photos/p.png' });
@@ -127,14 +127,17 @@ test('the bot answers in Telegram, but only to the account that paired, with car
 
   tg.say(OWNER, { voice: { file_id: 'voice', mime_type: 'audio/ogg' } });
   await until(() => sent(OWNER).some((call) => /Speech to text is not set up/.test(call.body.text)), 'the advice to set up voice');
-  const speech = createServer((request, response) => {
-    request.resume().on('end', () => response.writeHead(200, { 'content-type': 'application/json' }).end('{"text":"What is on my calendar?"}'));
-  }).listen(0, '127.0.0.1');
-  await new Promise((resolve) => speech.once('listening', resolve));
-  store.setSecret('voice', JSON.stringify({ url: `http://127.0.0.1:${(speech.address() as AddressInfo).port}/v1`, key: '', model: 'whisper' }));
+  const speech = await fakeSpeech('What is on my calendar?');
+  store.setSecret('voice', JSON.stringify({ url: speech.url, key: '', model: 'whisper' }));
+  store.setSecret('speech', JSON.stringify({ url: speech.url, key: '', model: 'kokoro', voice: 'af_heart' }));
   tg.say(OWNER, { voice: { file_id: 'voice', mime_type: 'audio/ogg' } });
-  await until(() => sent(OWNER).some((call) => call.body.text === 'Nothing today.'), 'the reply to the voice note');
+  const note = await until(() => tg.calls.find((call) => call.method === 'sendVoice'), 'the voice note back') as (typeof tg.calls)[number];
   assert.ok(store.messages(chat.id).some(({ message }) => message.role === 'user' && message.content.some((block) => block.type === 'text' && block.text === 'What is on my calendar?')));
+  assert.ok(tg.calls.indexOf(sent(OWNER).find((call) => call.body.text === 'Nothing today.')!) < tg.calls.indexOf(note), 'the text comes first');
+  assert.match(note.body.multipart, new RegExp(`name="chat_id"\r\n\r\n${OWNER}\r\n`));
+  assert.match(note.body.multipart, /name="voice"; filename="reply\.ogg"\r\nContent-Type: audio\/ogg\r\n\r\nOggS Nothing today\./);
+  assert.deepEqual(speech.spoken(), [{ model: 'kokoro', voice: 'af_heart', input: 'Nothing today.', response_format: 'opus' }]);
+  assert.equal(tg.calls.filter((call) => call.method === 'sendVoice').length, 1, 'written messages get written answers');
   speech.close();
 
   tg.say(OWNER, { text: '/new' });

@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { stepAt, totp, TwoFactor } from '../src/security.ts';
 import { Store } from '../src/store.ts';
 import { Vault } from '../src/vault.ts';
-import { API_KEY, fakeModel, MASTER_KEY, openStore, readBody, tempDir } from './support.ts';
+import { API_KEY, fakeModel, fakeSpeech, MASTER_KEY, openStore, readBody, tempDir } from './support.ts';
 
 const TOKEN = 'access-token-that-is-long-enough-000000';
 
@@ -213,6 +213,40 @@ test('signing in takes the token and a code, guessing slows down, and alerts go 
   assert.equal(await app.stop('SIGTERM'), 0);
   receiver.close();
   model.close();
+});
+
+test('a reply is read aloud for a signed-in browser, and made into sound only once', { timeout: 60_000 }, async () => {
+  const dataDir = tempDir();
+  const model = await fakeModel('chat', [{ text: '**Done.** The notes are in [notes.md](/api/files/notes.md).\n\n```\nls\n```' }]);
+  const speech = await fakeSpeech();
+  const { code } = enroll(dataDir);
+  const app = await boot(dataDir, 18_793, code);
+  assert.equal((await app.call('POST', '/api/speech', { messageId: 1 })).status, 401);
+  await app.login();
+
+  const { connection } = (await app.call('POST', '/api/connections', { baseUrl: model.url, protocol: 'chat', key: API_KEY })).body;
+  const session = (await app.call('POST', '/api/sessions', { connectionId: connection.id, model: 'test-model' })).body;
+  const heard = app.events(session.id, (text) => text.includes('"running":false}') && text.includes('"role":"assistant"'));
+  await app.call('POST', `/api/sessions/${session.id}/messages`, { text: 'Hi' });
+  const reply = Number(/"message":\{"id":(\d+),"at":\d+,"message":\{"role":"assistant"/.exec(await heard)![1]);
+  assert.match((await app.call('POST', '/api/speech', { messageId: reply })).body.error, /not set up/);
+
+  assert.equal((await app.call('PUT', '/api/tools/speech', { url: speech.url, model: 'kokoro', voice: 'af_heart' })).status, 200);
+  assert.equal((await app.call('GET', '/api/state')).body.settings.speech, true);
+  assert.equal((await app.call('GET', '/api/tools')).body.speech.voice, 'af_heart');
+  for (let i = 0; i < 2; i++) {
+    const audio = await app.call('POST', '/api/speech', { messageId: reply });
+    assert.equal(audio.status, 200);
+    assert.equal(audio.headers.get('content-type'), 'audio/mpeg');
+    assert.equal(audio.body, 'ID3 Done. The notes are in notes.md.');
+  }
+  assert.equal(speech.spoken().length, 2, 'one try on saving and one for the reply, which plays again from what was kept');
+  assert.match((await app.call('POST', '/api/speech', { messageId: reply - 1 })).body.error, /no such reply/, 'only the bot’s replies');
+  assert.equal((await app.call('POST', '/api/speech', { messageId: '1; DROP TABLE speech' })).status, 400);
+
+  assert.equal(await app.stop('SIGTERM'), 0);
+  model.close();
+  speech.close();
 });
 
 test('it refuses to start without real secrets', async () => {
