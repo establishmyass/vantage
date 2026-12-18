@@ -20,7 +20,7 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 |---|---|---|
 | Node 26 LTS, TypeScript run directly | The model vendors and MCP ship first-class TypeScript SDKs. Node strips types itself, so there is no build step, and a plugin is one `.ts` file. | Python: equal SDKs, but the web app would need a second language. Go and Rust: no runtime plugins without extra machinery. |
 | SQLite through `node:sqlite` | One file, transactions, full-text search, no server to run. The loop's crash safety rests on those transactions. | Postgres: a second service for a single user. |
-| `node:http`, server-sent events | About 20 routes and one stream per page. | Express, Fastify, WebSockets: nothing here needs them. |
+| `node:http`, server-sent events | About 20 routes and one stream per page. | Express, Fastify, a WebSocket library: nothing here needs them. The browser add-on speaks DevTools over a WebSocket, and `websocket.ts` serves it in one small module. |
 | Web app in plain ES modules | No bundler and no framework. `marked` and `dompurify` render model output safely. | React, Next.js: a build chain for one screen. |
 | Own agent loop | Crash recovery, frozen prefixes and several vendors in one history need control over every step. It stays small enough to read in one sitting. | LangChain, Vercel AI SDK, vendor agent SDKs: each hides the history this design has to own. |
 | [Agent Client Protocol](https://agentclientprotocol.com) for subscriptions | One protocol drives all four vendors' agents, and its permission requests are what lets them share one approval queue. | Headless modes: each has its own flags and output, and no way to ask. |
@@ -50,7 +50,8 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/security.ts` | Codes from the authenticator app, recovery codes, and slowing down guessing. |
 | `src/notify.ts` | Alerts by email, webhook and text message, and the bot's own `notify_user`. |
 | `src/addons.ts` | Ready-made MCP servers (browser, Linear, Notion, Sentry, Vercel, Supabase, trading, payments, GitHub), set up with a form. |
-| `src/browser.ts` | The one Chromium: starts it, streams its screen, passes the user's input, and decides who holds it. |
+| `src/browser.ts` | The one Chromium: starts it, streams its screen, passes the user's input, decides who holds it, and lets the browser add-on in. |
+| `src/websocket.ts` | The server end of a WebSocket, small enough to read, for local programs that speak one. |
 | `src/telegram.ts` | Chat over Telegram: pairing, messages, files, voice notes, and cards with buttons. |
 | `src/voice.ts` | Speech to text through any service with OpenAI's transcription API. |
 | `src/files.ts` | Uploads into the workspace and downloads from it, as the agent's user. |
@@ -172,7 +173,7 @@ The built-in plugins, beyond the loop's own tools:
 
 **Routines.** A routine is a prompt and what starts it: a time, a changed page, new mail, or a call to `/hooks/<id>`. Vantage checks pages and the inbox itself, so a quiet check costs no model call. What a page, mail or caller sent enters the chat as context next to the prompt, never as the user's words, so the reviewer does not take it for the user's wish. A webhook's key is a bearer token, `?key=`, or a GitHub signature of the body, compared in constant time. The model never sees it.
 
-**The browser.** One Chromium runs as the MCP user, with a profile in that user's home, so logins last. It listens for DevTools on the loopback address only, and the browser add-on connects to it there. The app's view is a screencast of JPEG frames over server-sent events. Clicks, scrolls and keys go back as DevTools input events, and only while the user holds the browser. Chromium is closed over DevTools before it is killed, so its cookies reach the disk, and it starts again on the next call after a crash.
+**The browser.** One Chromium runs as the MCP user, with a profile in that user's home, so logins last. It opens no port. It speaks DevTools over a pipe that only the kernel holds, and the kernel lets the browser add-on in at a WebSocket address of its own: the loopback, a random port, and a random 256-bit path. The address reaches the add-on in its environment, which other users cannot read, and never in its arguments, which they can. So the shell can find the port but cannot get in, and nothing drives the browser past the guard that pauses the bot while the user holds it. Each connection works in a session of its own on the browser, so its commands, sessions and events never mix with the kernel's, and when it leaves, what it set up goes with it. While the user holds the browser, the kernel also turns away the add-on's typing, clicks and page loads. Another MCP server can join the same browser by naming `{{browser}}` as a value in its `env`. The app's view is a screencast of JPEG frames over server-sent events. Clicks, scrolls and keys go back as DevTools input events, and only while the user holds the browser. Chromium is closed over DevTools before it is killed, so its cookies reach the disk, and it starts again on the next call after a crash.
 
 **Apps that need a sign-in.** For a remote MCP server that answers 401, Vantage follows the MCP authorization spec: it finds the app's sign-in server, registers itself there (Dynamic Client Registration), and sends the user to sign in with PKCE. The tokens are sealed in the vault for that server and address. The app sends the browser back to `/connectors/callback`. That page needs no session, because the cookie is SameSite=Strict and does not come along on a trip from another site. A one-time `state` stands in for it, compared in constant time.
 
@@ -211,7 +212,7 @@ The agent does have open internet access and can use whatever you put in its wor
 - **No automatic backup.** See the README for a manual one.
 - **Memory search matches words, not meaning.** Embeddings are the next step once there are enough notes for that to matter.
 - **Schedules are intervals**, not calendar rules. A daily task drifts by an hour when the clocks change.
-- **The browser's DevTools port is open to the bot's shell.** It listens on the loopback address, which the shell shares. A command could drive the browser without the add-on, and without the guard that pauses it while the user holds the browser. In Ask before you go, that command still asks first.
+- **MCP servers share the browser's user.** Any MCP server you add could read the browser's profile, its logins, and the add-on's address. Add only servers you trust.
 - **On a phone the browser shows at desktop width.** It scrolls sideways.
 - **Apps without Dynamic Client Registration cannot sign in yet**, Asana and Atlassian among them. A token in the Authorization header still works for apps that take one.
 - **Telegram shows no tables.** Its HTML has none, so they come through as plain text.

@@ -45,7 +45,7 @@ const mcpConfig = store.secret('mcp');
 if (mcpConfig) store.setSecret('mcp', upgradeAddons(mcpConfig));
 const plugins = new PluginHost(permissions, secrets);
 const agent = new Agent({ store, models, plugins, permissions, tasks, agents, bridge: new Bridge() });
-const mcp = new McpPlugin(config.origin);
+const mcp = new McpPlugin(config.origin, browser);
 
 const notifier = new Notifier(store, config.origin);
 const services = { dataDir: config.dataDir, store, models, agent, permissions, tasks, secrets };

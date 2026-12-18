@@ -1,66 +1,62 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
+import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
+import type { Duplex, Readable, Writable } from 'node:stream';
 import { errorText, log } from './log.ts';
 import type { Plugin } from './plugins.ts';
 import { launch } from './sandbox.ts';
+import { accept, type Peer } from './websocket.ts';
 
 /**
  * The one browser the bot and the user share. It keeps its profile on disk, so a login survives restarts. The bot
  * drives it through the browser add-on, and the user can watch it live and take control, such as to sign in, enter
  * a code or solve a puzzle, then hand it back. While the user holds it, the bot's browser tools wait their turn.
+ *
+ * Chromium speaks DevTools only over a pipe that the kernel holds, never on a port. The add-on reaches it through
+ * the kernel, at a private address that only the MCP servers' user can read.
  */
 
-// shortcut: anything in the container can reach this port, the bot's shell included, so it could read the browser's
-// logins. Move Chromium to --remote-debugging-pipe behind a relay with a key if the shell must be kept out.
-export const CDP_PORT = 9222;
-export const CDP_ADDRESS = `http://127.0.0.1:${CDP_PORT}`;
+/** Where an MCP server's settings name the shared browser. Vantage puts in the private address as the server starts. */
+export const BROWSER_ENDPOINT = '{{browser}}';
 const START_TIMEOUT_MS = 30_000;
 const SCREENCAST = { format: 'jpeg', quality: 60, maxWidth: 1280, maxHeight: 1280 };
+/** What the add-on may not do while the user holds the browser: type, click, or move a page elsewhere. */
+const USER_ONLY = /^(Input\.|Page\.(navigate|reload)|Target\.createTarget$)/;
 
 type Handler = (params: any, sessionId?: string) => void;
 
-/** One DevTools connection. Pages are reached through flattened sessions on it. */
+/** The kernel's side of DevTools. Pages are reached through flattened sessions on it. */
 class Cdp {
-  #socket: WebSocket;
+  #write: (message: object) => void;
   #next = 1;
   #pending = new Map<number, { resolve: (value: any) => void; reject: (error: Error) => void }>();
   #handlers = new Map<string, Set<Handler>>();
-  closed: Promise<void>;
+  #ended = Promise.withResolvers<void>();
+  #done = false;
+  closed = this.#ended.promise;
 
-  private constructor(socket: WebSocket) {
-    this.#socket = socket;
-    socket.onmessage = ({ data }) => {
-      const message = JSON.parse(String(data));
-      if (message.id) {
-        const waiting = this.#pending.get(message.id);
-        this.#pending.delete(message.id);
-        if (message.error) waiting?.reject(new Error(message.error.message));
-        else waiting?.resolve(message.result);
-      } else for (const handler of this.#handlers.get(message.method) ?? []) handler(message.params, message.sessionId);
-    };
-    this.closed = new Promise((resolve) => {
-      socket.onclose = () => {
-        for (const { reject } of this.#pending.values()) reject(new Error('The browser closed.'));
-        this.#pending.clear();
-        resolve();
-      };
-    });
+  constructor(write: (message: object) => void) {
+    this.#write = write;
   }
 
-  static open(url: string): Promise<Cdp> {
-    return new Promise((resolve, reject) => {
-      const socket = new WebSocket(url);
-      socket.onopen = () => resolve(new Cdp(socket));
-      socket.onerror = () => reject(new Error('Could not reach the browser.'));
-    });
+  receive(message: any): void {
+    if (message.id) {
+      const waiting = this.#pending.get(message.id);
+      this.#pending.delete(message.id);
+      if (message.error) waiting?.reject(new Error(message.error.message));
+      else waiting?.resolve(message.result);
+    } else for (const handler of this.#handlers.get(message.method) ?? []) handler(message.params, message.sessionId);
   }
 
   send<T = any>(method: string, params: object = {}, sessionId?: string): Promise<T> {
+    if (this.#done) return Promise.reject(new Error('The browser closed.'));
     const id = this.#next++;
     const { promise, resolve, reject } = Promise.withResolvers<T>();
     this.#pending.set(id, { resolve, reject });
-    this.#socket.send(JSON.stringify({ id, method, params, ...(sessionId && { sessionId }) }));
+    this.#write({ id, method, params, ...(sessionId && { sessionId }) });
     return promise;
   }
 
@@ -70,7 +66,115 @@ class Cdp {
   }
 
   close(): void {
-    this.#socket.close();
+    if (this.#done) return;
+    this.#done = true;
+    for (const { reject } of this.#pending.values()) reject(new Error('The browser closed.'));
+    this.#pending.clear();
+    this.#ended.resolve();
+  }
+}
+
+/** Who speaks on the pipe. An add-on's connection works in a session of its own on the browser, its `root`. */
+type Client = { deliver: (message: any) => void; root?: string };
+
+/**
+ * Chromium's one DevTools pipe, shared: NUL-delimited JSON, commands on fd 3 and replies on fd 4. Each client's
+ * message ids are rewritten so replies find their way back. An add-on's connection gets a browser session of its
+ * own, which acts like a connection to itself, so its events and the sessions it opens go to it alone. The rest,
+ * the root's own events among them, are the kernel's.
+ */
+class Pipe {
+  readonly kernel: Cdp;
+  #self: Client;
+  #out: Writable;
+  #next = 1;
+  #pending = new Map<number, { client: Client; id: unknown }>();
+  /** Who opened each session, the kernel's own included. */
+  #owners = new Map<string, Client>();
+  #peers = new Set<Peer>();
+  #userHolds: () => boolean;
+
+  constructor(out: Writable, input: Readable, userHolds: () => boolean) {
+    this.#out = out;
+    this.#userHolds = userHolds;
+    this.#self = { deliver: (message) => this.kernel.receive(message) };
+    this.kernel = new Cdp((message) => this.#send(this.#self, message));
+    let parts: Buffer[] = [];
+    input.on('data', (chunk: Buffer) => {
+      let start = 0;
+      for (let end = chunk.indexOf(0); end !== -1; start = end + 1, end = chunk.indexOf(0, start)) {
+        parts.push(chunk.subarray(start, end));
+        const text = Buffer.concat(parts).toString();
+        parts = [];
+        try {
+          this.#receive(JSON.parse(text));
+        } catch (error) {
+          log('warn', 'browser.bad_message', { error: errorText(error) });
+        }
+      }
+      if (start < chunk.length) parts.push(chunk.subarray(start));
+    });
+    input.on('close', () => this.close());
+    input.on('error', () => this.close());
+    out.on('error', () => this.close());
+  }
+
+  #send(client: Client, message: any): void {
+    const id = this.#next++;
+    this.#pending.set(id, { client, id: message.id });
+    this.#out.write(`${JSON.stringify({ ...message, id, sessionId: message.sessionId ?? client.root })}\0`);
+  }
+
+  #receive(message: any): void {
+    if (message.id !== undefined) {
+      const waiting = this.#pending.get(message.id);
+      if (!waiting) return;
+      this.#pending.delete(message.id);
+      return this.#deliver(waiting.client, { ...message, id: waiting.id });
+    }
+    const client = message.sessionId === undefined ? this.#self : this.#owners.get(message.sessionId);
+    // A session is announced to its parent before anything else arrives on it, so an unknown one belonged to a client that left.
+    if (!client) return;
+    if (message.method === 'Target.attachedToTarget') this.#owners.set(message.params.sessionId, client);
+    if (message.method === 'Target.detachedFromTarget') this.#owners.delete(message.params.sessionId);
+    this.#deliver(client, message);
+  }
+
+  #deliver(client: Client, message: any): void {
+    if (client.root && message.sessionId === client.root) delete message.sessionId;
+    client.deliver(message);
+  }
+
+  /** Lets an add-on's connection in, working in `root`, a session on the browser the kernel opened for it. */
+  join(peer: Peer, root: string): void {
+    const client: Client = { deliver: (message) => peer.send(JSON.stringify(message)), root };
+    this.#owners.set(root, client);
+    this.#peers.add(peer);
+    peer.on('message', (text) => {
+      let message: any;
+      try {
+        message = JSON.parse(text);
+      } catch {
+        return peer.close(1007);
+      }
+      if (typeof message?.id !== 'number' || typeof message.method !== 'string') return peer.close(1007);
+      const fail = (text: string) => client.deliver({ id: message.id, error: { code: -32000, message: text }, ...(message.sessionId && { sessionId: message.sessionId }) });
+      if (message.sessionId !== undefined && this.#owners.get(message.sessionId) !== client) return fail('Session with given id not found.');
+      if (this.#userHolds() && USER_ONLY.test(message.method)) return fail('The user has taken control of the browser. Wait until they hand it back.');
+      this.#send(client, message);
+    });
+    peer.on('close', () => {
+      this.#peers.delete(peer);
+      for (const [sessionId, owner] of this.#owners) if (owner === client) this.#owners.delete(sessionId);
+      // Closing its session closes every page session it opened, as a closed connection would.
+      void this.kernel.send('Target.detachFromTarget', { sessionId: root }).catch(() => {});
+    });
+  }
+
+  close(): void {
+    this.kernel.close();
+    for (const peer of this.#peers) peer.close(1001);
+    this.#out.destroy();
   }
 }
 
@@ -97,6 +201,9 @@ export class Browser {
   #executable: string;
   #process: ChildProcess | undefined;
   #cdp: Cdp | undefined;
+  #pipe: Pipe | undefined;
+  #endpoint: Promise<string> | undefined;
+  #server: Server | undefined;
   #starting: Promise<void> | undefined;
   #tabs = new Map<string, Tab>();
   #active: string | null = null;
@@ -116,7 +223,7 @@ export class Browser {
 
   /** Starts the browser if it is not running. Safe to call from many places at once. */
   ensure(): Promise<void> {
-    if (this.#cdp) return Promise.resolve();
+    if (this.#cdp && !this.#starting) return Promise.resolve();
     this.#starting ??= this.#start().finally(() => { this.#starting = undefined; });
     return this.#starting;
   }
@@ -128,28 +235,24 @@ export class Browser {
     const { file, args, env, cwd } = launch(this.#dataDir, 'mcp', ['sh', '-c', 'mkdir -p "$1" downloads && rm -f "$1"/Singleton* && shift && exec "$@"', 'sh', profile,
       this.#executable, '--headless=new', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
       '--password-store=basic', '--window-size=1280,860', '--lang=en-US', `--user-data-dir=${profile}`,
-      '--remote-debugging-address=127.0.0.1', `--remote-debugging-port=${CDP_PORT}`, 'about:blank']);
-    const child = spawn(file, args, { env, cwd, stdio: 'ignore', detached: true });
+      '--remote-debugging-pipe', 'about:blank']);
+    // DevTools goes over fds 3 and 4. setpriv and sh pass them on as they exec.
+    const child = spawn(file, args, { env, cwd, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], detached: true });
+    const pipe = new Pipe(child.stdio[3] as Writable, child.stdio[4] as Readable, () => this.holder === 'user');
+    const cdp = pipe.kernel;
     this.#process = child;
+    this.#pipe = pipe;
+    this.#cdp = cdp;
     child.on('exit', (code) => {
+      pipe.close();
       if (this.#process !== child) return;
       this.#process = undefined;
-      this.#cdp?.close();
       if (!this.#closed) log('warn', 'browser.exited', { code });
     });
-    const deadline = Date.now() + START_TIMEOUT_MS;
-    let url: string | undefined;
-    while (!url) {
-      if (!this.#process) throw new Error('The browser quit as it started.');
-      if (Date.now() > deadline) throw new Error('The browser did not start in time.');
-      url = await fetch(`${CDP_ADDRESS}/json/version`).then((response) => response.json()).then((info: any) => info.webSocketDebuggerUrl, () => undefined);
-      if (!url) await new Promise((resolve) => setTimeout(resolve, 200));
-    }
-    const cdp = await Cdp.open(url);
-    this.#cdp = cdp;
     void cdp.closed.then(() => {
       if (this.#cdp !== cdp) return;
       this.#cdp = undefined;
+      this.#pipe = undefined;
       this.#cast = undefined;
       this.#tabs.clear();
       this.#active = null;
@@ -188,11 +291,57 @@ export class Browser {
       if (!cast || sessionId !== cast.sessionId) return;
       void cdp.send('Target.getTargetInfo', { targetId: cast.targetId }).then(({ targetInfo }) => track({ targetInfo }), () => {});
     });
-    await cdp.send('Target.setDiscoverTargets', { discover: true });
+    // Chromium reads the pipe once it is up, so the first answer says it started.
+    let late = false;
+    const timer = setTimeout(() => {
+      late = true;
+      kill(child);
+    }, START_TIMEOUT_MS);
+    try {
+      await cdp.send('Target.setDiscoverTargets', { discover: true });
+    } catch {
+      throw new Error(late ? 'The browser did not start in time.' : 'The browser quit as it started.');
+    } finally {
+      clearTimeout(timer);
+    }
     // Downloads land where the bot's shell and the user's download links reach them.
     await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: join(this.#dataDir, 'workspace/downloads'), eventsEnabled: false }).catch(() => {});
     log('info', 'browser.started', {});
     this.events.emit('changed');
+  }
+
+  /** The private address the browser add-on joins at, the same for as long as Vantage runs. */
+  endpoint(): Promise<string> {
+    this.#endpoint ??= this.#listen();
+    return this.#endpoint;
+  }
+
+  async #listen(): Promise<string> {
+    if (this.#closed) throw new Error('Vantage is stopping.');
+    const path = `/${randomBytes(32).toString('base64url')}`;
+    const server = createServer((_, response) => response.writeHead(404).end());
+    server.on('upgrade', (request, socket, head) => void this.#join(request, socket, head, path));
+    this.#server = server;
+    await new Promise<void>((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
+    return `ws://127.0.0.1:${(server.address() as AddressInfo).port}${path}`;
+  }
+
+  /** A connection to the address. Only one that knows the path gets in, and only once the browser runs. */
+  async #join(request: IncomingMessage, socket: Duplex, head: Buffer, path: string): Promise<void> {
+    socket.on('error', () => socket.destroy());
+    const given = Buffer.from(request.url ?? '');
+    if (given.length !== path.length || !timingSafeEqual(given, Buffer.from(path))) return void socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
+    try {
+      await this.ensure();
+      const pipe = this.#pipe!;
+      const { sessionId } = await pipe.kernel.send<{ sessionId: string }>('Target.attachToBrowserTarget');
+      const peer = socket.destroyed ? undefined : accept(request, socket, head);
+      if (peer) pipe.join(peer, sessionId);
+      else void pipe.kernel.send('Target.detachFromTarget', { sessionId }).catch(() => {});
+    } catch (error) {
+      log('warn', 'browser.join_failed', { error: errorText(error) });
+      socket.destroy();
+    }
   }
 
   /** Switches what viewers see. Frames only flow while someone watches. */
@@ -304,19 +453,22 @@ export class Browser {
   /** Asks Chromium to quit, so it writes its cookies to disk, and stops it if it does not. */
   async close(): Promise<void> {
     this.#closed = true;
+    this.#server?.close();
     const child = this.#process;
     if (!child?.pid) return;
     const exited = new Promise((resolve) => child.once('exit', resolve));
     await this.#cdp?.send('Browser.close').catch(() => {});
-    const timer = setTimeout(() => {
-      try {
-        process.kill(-child.pid!, 'SIGKILL');
-      } catch {
-        // Already gone.
-      }
-    }, 5000);
+    const timer = setTimeout(() => kill(child), 5000);
     await exited;
     clearTimeout(timer);
+  }
+}
+
+function kill(child: ChildProcess): void {
+  try {
+    process.kill(-child.pid!, 'SIGKILL');
+  } catch {
+    // Already gone.
   }
 }
 
