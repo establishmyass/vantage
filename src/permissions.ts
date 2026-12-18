@@ -29,6 +29,10 @@ export type Approval = {
   title: string; detail: string; options: string[]; reason: string; createdAt: number;
 };
 export type Verdict = { allowed: true } | { allowed: false; reason: string };
+/** The user's own words for "Approve for me": what may go ahead without asking, and what never may. */
+export type Rules = { allow: string[]; ask: string[] };
+const MAX_RULES = 20;
+const MAX_RULE = 300;
 /** Looks at one action in "Approve for me". Anything but a clear yes goes to the user. */
 export type Reviewer = (action: Action) => Promise<{ allow: boolean; reason: string }>;
 
@@ -93,6 +97,24 @@ export class Permissions {
     this.#store = store;
     store.migrate('permissions', MIGRATIONS);
     store.db.prepare('DELETE FROM approvals WHERE id LIKE ?').run(`${PASSING}%`);
+  }
+
+  rules(): Rules {
+    return { allow: [], ask: [], ...JSON.parse(this.#store.setting('rules') ?? '{}') as Partial<Rules> };
+  }
+
+  saveRules(rules: unknown): Rules {
+    const list = (value: unknown, name: string): string[] => {
+      if (!Array.isArray(value) || value.some((rule) => typeof rule !== 'string')) throw new Error(`"${name}" is a list of rules.`);
+      const kept = [...new Set(value.map((rule: string) => rule.trim()).filter(Boolean))];
+      if (kept.length > MAX_RULES) throw new Error(`Up to ${MAX_RULES} rules of each kind.`);
+      if (kept.some((rule) => rule.length > MAX_RULE)) throw new Error(`Keep each rule under ${MAX_RULE} characters.`);
+      return kept;
+    };
+    const { allow, ask } = (rules ?? {}) as Partial<Rules>;
+    const saved = { allow: list(allow, 'allow'), ask: list(ask, 'ask') };
+    this.#store.setSetting('rules', JSON.stringify(saved));
+    return saved;
   }
 
   mode(sessionId: string): Mode {

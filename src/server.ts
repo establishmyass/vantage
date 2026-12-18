@@ -232,6 +232,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       recoveryCodes: twoFactor.recoveryLeft(),
       alerts: notifier.view(),
       voice: !!voiceSetup(store),
+      rules: permissions.rules(),
     },
   });
 
@@ -339,6 +340,13 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     }],
 
     ['PUT', /^\/api\/settings$/, ({ body }) => {
+      if (body.rules !== undefined) {
+        try {
+          permissions.saveRules(body.rules);
+        } catch (error) {
+          throw new HttpError(400, errorText(error));
+        }
+      }
       const chosenPersona = optionalText(body, 'persona');
       const effort = optionalText(body, 'effort');
       const timezone = optionalText(body, 'timezone');

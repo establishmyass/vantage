@@ -388,3 +388,6 @@ section > .channel + .channel { margin-top: 10px; }
 .icon-button.recording { color: #fff; background: #d92d2d; animation: listening 1.4s ease-in-out infinite; }
 @keyframes listening { 50% { box-shadow: 0 0 0 6px rgb(217 45 45 / 25%); } }
 @media (prefers-reduced-motion: reduce) { .icon-button.recording { animation: none; } }
+
+.pane .add-rule { display: flex; gap: 8px; }
+.pane .add-rule input { flex: 1; min-width: 0; }

@@ -98,3 +98,30 @@ test('a question outlives a restart, and the call runs once the answer comes', a
   model.close();
   await second.close();
 });
+
+test('approve for me follows the user’s own rules, and asking first wins', async () => {
+  const model = await fakeModel('anthropic', [
+    { calls: [{ name: 'act', input: { value: 'pay the invoice' } }] }, { text: '{"allow": false, "why": "Your rule says to ask before spending money."}' },
+    { text: 'Done.' },
+  ]);
+  const ran: string[] = [];
+  const { store, agent, permissions, connect, close } = await kernel({ tools: [act(ran)] });
+  assert.deepEqual(permissions.rules(), { allow: [], ask: [] });
+  assert.throws(() => permissions.saveRules({ allow: 'everything', ask: [] }), /is a list of rules/);
+  assert.throws(() => permissions.saveRules({ allow: Array.from({ length: 21 }, (_, index) => `rule ${index}`), ask: [] }), /Up to 20/);
+  assert.throws(() => permissions.saveRules({ allow: ['x'.repeat(301)], ask: [] }), /under 300/);
+  assert.deepEqual(permissions.saveRules({ allow: [' Paying invoices from Acme ', '', 'Paying invoices from Acme'], ask: ['Anything that spends money'] }),
+    { allow: ['Paying invoices from Acme'], ask: ['Anything that spends money'] }, 'blank and repeated rules go');
+  const session = store.createSession(connect(model, 'anthropic').id, 'test-model', { mode: 'auto' });
+  agent.send(session.id, 'Sort out this month’s bills');
+  const [card] = await asked(permissions);
+  assert.equal(card!.reason, 'Your rule says to ask before spending money.');
+  const review = JSON.stringify(model.requests[1].messages);
+  assert.match(review, /<the_persons_rules>\\nAllow without asking:\\n- Paying invoices from Acme\\nAlways ask first:\\n- Anything that spends money\\n<\/the_persons_rules>/);
+  assert.match(JSON.stringify(model.requests[1].system), /do not allow it, even if an \\"allow without asking\\" rule fits too/);
+  permissions.answer(card!.id, DENY);
+  await agent.idle(session.id);
+  assert.deepEqual(ran, []);
+  model.close();
+  await close();
+});

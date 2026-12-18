@@ -1063,6 +1063,31 @@ function saver(error) {
   };
 }
 
+/** Rules in the user's own words, which "Approve for me" follows. */
+function rulesSections(save) {
+  const rules = state.settings.rules;
+  const change = async (next) => {
+    await save({ rules: next });
+    openSettings('permissions');
+  };
+  const section = (kind, title, about, placeholder) => {
+    const add = el('input', { 'aria-label': title, placeholder, maxLength: 300, autocomplete: 'off' });
+    const form = el('form', { className: 'add-rule' }, add, el('button', { className: 'secondary', textContent: 'Add' }));
+    form.onsubmit = (event) => {
+      event.preventDefault();
+      if (add.value.trim()) change({ ...rules, [kind]: [...rules[kind], add.value.trim()] });
+    };
+    return el('section', { className: 'group' }, el('h3', { textContent: title }), el('p', { textContent: about }),
+      rules[kind].length > 0 && el('ul', { className: 'list' }, ...rules[kind].map((rule, index) => el('li', {}, el('div', { textContent: rule }),
+        el('button', { type: 'button', className: 'text-button danger', textContent: 'Delete', onclick: () => change({ ...rules, [kind]: rules[kind].filter((_, at) => at !== index) }) })))),
+      form);
+  };
+  return [
+    section('allow', 'Approve for me: go ahead with', 'Write what the bot may do without asking, in your own words. Used when a chat is on “Approve for me”.', 'Reading and sorting my email'),
+    section('ask', 'Approve for me: always ask me before', 'These win over everything else, including the rules above.', 'Deleting anything outside the workspace'),
+  ];
+}
+
 async function permissionsPane() {
   const { settings } = state;
   const error = el('p', { className: 'error', role: 'alert' });
@@ -1077,6 +1102,7 @@ async function permissionsPane() {
         el('input', { type: 'radio', name: 'mode', checked: settings.mode === id, onchange: () => save({ mode: id }) }),
         el('div', {}, name, el('p', { textContent: about })))),
       el('p', { textContent: 'The same rule covers the main chat and every agent it hands work to. You can set another one for a single chat next to the message box.' })),
+    ...rulesSections(save),
     el('section', { className: 'group' }, el('h3', { textContent: 'Limits' }),
       el('p', { textContent: 'There are none unless you set one. At a limit the bot pauses and asks if it should go on.' }),
       limit('Steps in one go', 'limitSteps', 'Model replies and tool calls since your last message'),
