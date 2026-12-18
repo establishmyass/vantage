@@ -5,9 +5,10 @@ A personal AI agent that runs around the clock on your own server. You talk to i
 - **Your models.** Claude, ChatGPT, Grok and Google AI plans, or API keys from Anthropic, OpenAI, xAI, Google, OpenRouter and any compatible server. Pick one, or let it choose for each chat.
 - **One set of permissions.** Ask before you go, Approve for me, or Full access. The same rule covers the main chat and every agent it hands work to.
 - **Built for long work.** No step limit and no time limit. It survives outages, restarts and used-up plans, and it notices when it goes in circles.
-- **Plan usage in view.** 5-hour, daily and weekly limits with their reset times, as each plan reports them.
+- **Plan usage in view.** How much of each 5-hour, daily and weekly limit is used and how much is left, with reset times, as each plan reports them.
 - **Locked down.** Signing in takes the access token and a code from an authenticator app, and guessing gets slower with every miss. The installer turns on a firewall that lets in SSH and the web only.
-- **It tells you.** By email, webhook or text message, when it waits for your answer, hits an error or gets stuck.
+- **Tools for making money.** Web search and reading, one mailbox, a real browser, stock trading through Alpaca (play money until you switch), Stripe payments and GitHub. Plus skills for researching opportunities, watching prices and launching a digital product, and the bot saves its own as it learns.
+- **It tells you.** By email, webhook or text message, when it waits for your answer, hits an error or gets stuck, and when a watch it runs finds something.
 - **Dark or light.** Blue-black or red on white, following your device unless you pick one.
 
 How it works: [ARCHITECTURE.md](ARCHITECTURE.md). What has been tested and what has not: [PROGRESS.md](PROGRESS.md).
@@ -104,9 +105,22 @@ rm -f /usr/local/bin/as-vantage /etc/sysctl.d/90-vantage.conf
 ufw delete allow 80/tcp && ufw delete allow 443/tcp && ufw delete allow 443/udp   # the firewall itself stays on
 ```
 
-## Add tools
+## Tools
 
-Paste an MCP configuration under Settings, Plugins. For a plugin, copy a folder with an `index.ts` to the server, then install it:
+Under Settings, Tools.
+
+- **Web search** works without a key by reading Bing's results page, which can turn a server away. A [Brave Search API](https://brave.com/search/api/) key makes it dependable. Pages come back as Markdown. Addresses on the server itself and its private network are refused, so a web page cannot point the bot at them.
+- **Email**: one mailbox over IMAP and SMTP. Reading and searching run freely. Sending, moving and marking mail ask first unless the chat has full access. Many providers want an app password here.
+- **Add-ons**, each a form instead of JSON:
+  - **Browser**: [Playwright MCP](https://github.com/microsoft/playwright-mcp) with the Chromium in the image, for pages that need JavaScript, clicks or a login.
+  - **Stock trading**: [Alpaca's MCP server](https://github.com/alpacahq/alpaca-mcp-server). It trades with play money. To trade real money, set `ALPACA_PAPER_TRADE` to `false` in the MCP configuration, knowing what that means.
+  - **Payments**: [Stripe's MCP server](https://docs.stripe.com/mcp), with a restricted key.
+  - **GitHub**: [GitHub's MCP server](https://github.com/github/github-mcp-server), with a personal access token.
+- **Skills** in the [Agent Skills](https://agentskills.io/specification) format: a folder with a `SKILL.md`. Four come with Vantage. The bot saves its own in `/data/skills` when it works out a better way, and loads one before a task it fits.
+
+## Add your own tools
+
+Paste an MCP configuration under Settings, Tools, Advanced. For a plugin, copy a folder with an `index.ts` to the server, then install it:
 
 ```ts
 export default {
@@ -141,4 +155,4 @@ Run the tests in the container. The isolation and agent tests need its users, an
 
 ## License
 
-[Apache 2.0](LICENSE)
+[Apache 2.0](LICENSE). The typeface in `web/fonts` is a trimmed copy of [Mona Sans](https://github.com/github/mona-sans), renamed Vantage Sans as its [license](web/fonts/OFL.txt) asks of modified versions.

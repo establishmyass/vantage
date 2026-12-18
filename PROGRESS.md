@@ -1,6 +1,6 @@
 # Progress
 
-Last updated 2026-12-17. The design and its reasons are in [ARCHITECTURE.md](ARCHITECTURE.md).
+Last updated 2026-12-18. The design and its reasons are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Done
 
@@ -9,20 +9,39 @@ Last updated 2026-12-17. The design and its reasons are in [ARCHITECTURE.md](ARC
 | Agent loop, storage, encrypted API keys | Built and tested |
 | Claude, OpenAI and Chat Completions formats | Built. Each ran a real tool task with a small open model |
 | Claude Code, Codex, Grok Build and Antigravity over ACP, for the main chat and for tasks | Built. All four install and start their sign-in on a live server. Claude Code and Codex also ran tasks there |
-| Plan usage with reset times | Built. Tested with stand-ins only. Claude's is now read from Anthropic directly |
+| Plan usage: used, left and reset times | Built. Tested with stand-ins only. Claude's is read from Anthropic directly |
 | Automatic choice of model, and moving on when a plan runs out | Built and tested |
 | Permission modes and one approval queue | Built and tested |
 | No step or time limit, background work, loop detection, optional limits | Built and tested |
 | Memory, schedules, shell, MCP servers | Built and tested |
-| Web app, dark (blue-black) and light (red on white) | Built. Checked in Chromium at desktop and phone sizes, with every text at WCAG AA contrast or better |
+| Web app, dark (blue-black) and light (red on white), its own typeface, a start page that reports | Built. Checked in Chromium at desktop and phone sizes, with every text at WCAG AA contrast or better |
+| Web search and reading, one mailbox, skills, alerts from the bot | Built and tested. Each ran on a live server with a local model |
+| Add-ons: browser, Alpaca trading, Stripe, GitHub | Built. Browser and trading ran on a live server. Stripe and GitHub only as configuration |
 | Sign-in with the access token and a code from an authenticator app, recovery codes, slower guessing | Built and tested |
 | Alerts by email, webhook and text message | Built and tested. Text messages with a stand-in for Twilio only |
 | One-line installer, setup questions, Caddy with HTTPS, rollback | Built. Run on Ubuntu 26.04 |
 | Firewall, kernel network settings and automatic security updates from the installer | Built. Run on Ubuntu 26.04 |
 
-56 tests run in the container with the same privileges as production.
+65 tests run in the container with the same privileges as production.
 
 ## Checked on a live server
+
+With a local open model (Qwen4 35B-A3B, reached through an SSH tunnel) driving a throwaway instance built from the image the installer builds:
+
+- **Tools.** It searched the web without a key and read a page as Markdown. It loaded a shipped skill and saved one of its own, which the settings page then listed. `notify_user` reached a webhook.
+- **Email**, against a mail server in the same network. It listed the inbox, read the one message and named the sender and the offer. Its reply arrived in the sender's inbox, threaded to the original, and it marked the original read.
+- **Browser.** Chromium ran inside the read-only container as the MCP user. It opened a page and read its text and link.
+- **Trading.** `uvx` fetched Alpaca's server, which offered 72 tools. A made-up key failed with 401, and the bot said so.
+- **Refusals.** `web_fetch` refused the server's own address. The mail settings refused a self-signed certificate.
+- Found and fixed: some sites, Read the Docs and Reddit among them, turn away Node's HTTP client whatever it calls itself, while curl gets through. The error now points the bot to the browser or the shell. Bing's page answers `site:` searches with unrelated results, so the tool asks for plain words.
+- An earlier run covered the rest:
+  - The main chat answered in under a second.
+  - Allow ran a command as the agent user, and Deny ran nothing.
+  - A question card took an answer. Full access asked nothing, and "Approve for me" let a harmless command through.
+  - It made two tool calls in one turn and saved a memory.
+  - A 20-second background job woke the chat 24 seconds later.
+  - With the model stopped and started again, the chat went on by itself, though up to a minute late because of the retry wait.
+- The page no longer scrolls as a whole in a long chat. Only the conversation does, and the message box stays in place.
 
 The installer, run again as an update in a real terminal:
 
@@ -56,6 +75,7 @@ Earlier, with the first version: a server reboot, a frozen process, and a backup
 
 - **A signed-in subscription.** No vendor account was available. So real plan usage, real used-up limits, and the quality of the automatic choice have never been seen live. Claude's usage was read from a recorded answer only.
 - **A real mail provider and a real Twilio account.**
+- **Stripe and GitHub add-ons, a Brave Search key, and real Alpaca keys.** Their configuration is tested, not a live call.
 - **Grok Build and Antigravity beyond the sign-in.** They refuse to open a conversation before it.
 - **Real Claude, GPT, Grok or Gemini models through an API key.**
 - **Debian, and Ubuntu 24.04.** Their Podman versions accept the service files. No full install was run, so Caddy on its own network (pasta) has run only with Podman 5.
@@ -65,5 +85,5 @@ Earlier, with the first version: a server reboot, a frozen process, and a backup
 
 1. Sign in to each plan once, and check the usage display against the vendor's own.
 2. Passkeys, as a second way to sign in.
-3. Browser automation and email, as MCP servers.
-4. Trading only with an approval step for real orders.
+3. A hard approval step for real-money orders, enforced by Vantage rather than by a skill.
+4. A smaller image: Chromium makes it 1.3 GB instead of 0.5 GB. It could be fetched when the browser add-on is first turned on.

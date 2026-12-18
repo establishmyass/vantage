@@ -48,7 +48,9 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/sandbox.ts` | Starts every child process as an unprivileged user, and kills the whole group when it is stopped. |
 | `src/server.ts` | Sign-in, the JSON API, the event stream, static files. |
 | `src/security.ts` | Codes from the authenticator app, recovery codes, and slowing down guessing. |
-| `src/notify.ts` | Alerts by email, webhook and text message. |
+| `src/notify.ts` | Alerts by email, webhook and text message, and the bot's own `notify_user`. |
+| `src/addons.ts` | Ready-made MCP servers (browser, trading, payments, GitHub), set up with a form. |
+| `skills/` | Skills that ship with Vantage, in the Agent Skills format. |
 | `src/persona.ts` | The system prompt: Amadeus or a blank slate, then the working principles. |
 | `src/setup.ts` | The setup questions in the terminal, then the access token and two-step sign-in. |
 | `install.sh`, `deploy/` | Installing, updating and rolling back. |
@@ -144,6 +146,17 @@ Plugins run inside the kernel with full access. That is why the agent cannot wri
 
 A closed edition can live outside this repository in that second folder. The core never has to know about it, and Apache 2.0 allows it.
 
+The built-in plugins, beyond the loop's own tools:
+
+| Plugin | Tools | Asks first |
+|---|---|---|
+| `web` | `web_search` (Brave with a key, else Bing's results page), `web_fetch` (Readability, then Markdown) | No. They only read, and never this server or its private network |
+| `email` | `email_list`, `email_read`, `email_send`, `email_update` | Sending and changing mail |
+| `skills` | `skill`, `skill_save` | No. A skill is text the bot reads, and saving one is how it learns |
+| `notify` | `notify_user` | No. It goes through the channels the user set up, at most once in two minutes per chat |
+
+Add-ons are entries in the MCP configuration and nothing more. Removing one removes its entry. The trading add-on starts with `ALPACA_PAPER_TRADE=true`. Python servers run through `uvx`, which fetches them on first use into the MCP user's home.
+
 ## Isolation
 
 From outside in:
@@ -168,6 +181,9 @@ The agent does have open internet access and can use whatever you put in its wor
 - **No spending cap by default.** Set one under Settings, Permissions, or at the vendor.
 - **A folder in the workspace can change how an agent behaves.** Claude Code and others read project settings from it. Writing such a file needs permission like anything else, but in Full access nobody is asked.
 - **Text messages through Twilio only.** Other services work through the webhook.
+- **Keyless search reads Bing's results page.** It can change or turn a server away. A Brave key avoids both.
+- **`web_fetch` checks an address before it connects.** A name that resolves to a public address and then, a moment later, to a private one gets through. The shell can reach those anyway, but asks first.
+- **Real-money trading is one setting away.** Alpaca's server places orders when asked. The `trading-with-guardrails` skill asks before each real order, but a skill is advice to the model, not a lock. Keep live trading off unless you watch it.
 - **Guessing limits are kept in memory.** A restart clears them, which only the server's owner can cause.
 - **No automatic backup.** See the README for a manual one.
 - **Memory search matches words, not meaning.** Embeddings are the next step once there are enough notes for that to matter.
