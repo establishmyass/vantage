@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import type { AssistantMessage, Credentials, ModelMessage, Picture, Provider, Reply, ToolResult } from '../types.ts';
+import { EFFORTS, type AssistantMessage, type Credentials, type ModelInfo, type ModelMessage, type Picture, type Provider, type Reply, type ToolResult } from '../types.ts';
 import { ProviderError, toProviderError } from './errors.ts';
 
 type Beta = Anthropic.Beta.Messages.BetaContentBlock;
@@ -72,7 +72,7 @@ export const anthropic: Provider = {
           }),
           ...(adaptive && {
             thinking: { type: 'adaptive' as const, display: 'summarized' as const },
-            output_config: { effort: request.effort },
+            ...(request.effort && { output_config: { effort: request.effort } }),
           }),
         },
         { signal: request.signal },
@@ -87,13 +87,16 @@ export const anthropic: Provider = {
   },
 
   async models(creds) {
-    const ids: string[] = [];
+    const list: ModelInfo[] = [];
     try {
-      for await (const model of connect(creds).models.list({ limit: 100 })) ids.push(model.id);
+      for await (const model of connect(creds).models.list({ limit: 100 })) {
+        const effort = isOfficial(creds) ? model.capabilities?.effort : undefined;
+        list.push({ id: model.id, efforts: effort?.supported ? EFFORTS.filter((level) => effort[level]?.supported) : [] });
+      }
     } catch (error) {
       throw toProviderError(error);
     }
-    return ids;
+    return list;
   },
 };
 

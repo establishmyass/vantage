@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Mode } from './permissions.ts';
 import type { Persona } from './persona.ts';
 import type { Vault } from './vault.ts';
-import type { ImageBlock, Message, Picture, Protocol, Session, StoredMessage, ToolSpec, Usage } from './types.ts';
+import type { Effort, ImageBlock, Message, Picture, Protocol, Session, StoredMessage, ToolSpec, Usage } from './types.ts';
 
 /** Append-only: to change the schema, add an entry. `PRAGMA user_version` records how many have run. */
 export const MIGRATIONS = [
@@ -92,6 +92,7 @@ export const MIGRATIONS = [
   ALTER TABLE sessions ADD COLUMN bot_id TEXT REFERENCES bots(id);
   UPDATE sessions SET bot_id = (SELECT id FROM bots);
   `,
+  `ALTER TABLE sessions ADD COLUMN effort TEXT;`,
 ];
 
 /** The pictures in a message's tool results, counted from its first. Apart from the messages, so that reading a long chat stays quick. */
@@ -145,7 +146,7 @@ const BOT_COLUMNS = 'id, name, persona, instructions, mode, model, tools, create
 export type AgentSession = { agent: string; id: string; seen: number };
 
 type SessionRow = {
-  id: string; title: string; connection_id: string; model: string; auto: number; mode: string | null; bot_id: string; running: number; updated_at: number;
+  id: string; title: string; connection_id: string; model: string; auto: number; mode: string | null; effort: Effort | null; bot_id: string; running: number; updated_at: number;
 };
 
 const toSession = (row: SessionRow): Session => ({
@@ -155,6 +156,7 @@ const toSession = (row: SessionRow): Session => ({
   model: row.model,
   auto: row.auto === 1,
   mode: row.mode,
+  effort: row.effort,
   botId: row.bot_id,
   running: row.running === 1,
   updatedAt: row.updated_at,
@@ -162,7 +164,7 @@ const toSession = (row: SessionRow): Session => ({
 
 const CONNECTION_COLUMNS = 'id, label, protocol, base_url AS baseUrl, auth, context_limit AS contextLimit';
 // A chat that an older version made after a rollback has no bot, and belongs to the first.
-const SESSION_COLUMNS = `id, title, connection_id, model, auto, mode, coalesce(bot_id, (SELECT id FROM bots ORDER BY created_at, rowid LIMIT 1)) AS bot_id, running, updated_at`;
+const SESSION_COLUMNS = `id, title, connection_id, model, auto, mode, effort, coalesce(bot_id, (SELECT id FROM bots ORDER BY created_at, rowid LIMIT 1)) AS bot_id, running, updated_at`;
 
 export class Store {
   readonly db: DatabaseSync;
@@ -304,25 +306,25 @@ export class Store {
     return row && toSession(row);
   }
 
-  createSession(connectionId: string, model: string, { title = 'New chat', auto = false, mode, botId }: { title?: string; auto?: boolean; mode?: string; botId?: string } = {}): Session {
+  createSession(connectionId: string, model: string, { title = 'New chat', auto = false, mode, effort, botId }: { title?: string; auto?: boolean; mode?: string; effort?: Effort; botId?: string } = {}): Session {
     const id = randomUUID();
     this.db
-      .prepare('INSERT INTO sessions (id, title, connection_id, model, auto, mode, bot_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(id, title, connectionId, model, Number(auto), mode ?? null, botId ?? this.bots()[0]!.id, Date.now());
+      .prepare('INSERT INTO sessions (id, title, connection_id, model, auto, mode, effort, bot_id, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, title, connectionId, model, Number(auto), mode ?? null, effort ?? null, botId ?? this.bots()[0]!.id, Date.now());
     return this.session(id)!;
   }
 
   /** A chat with a bot, the first if none is named, on the bot's model or on one Vantage picks. */
-  startChat({ botId, ...options }: { botId?: string; title?: string; mode?: string } = {}): Session {
+  startChat({ botId, ...options }: { botId?: string; title?: string; mode?: string; effort?: Effort } = {}): Session {
     const bot = (botId && this.bot(botId)) || this.bots()[0]!;
     return this.createSession(bot.model?.connectionId ?? '', bot.model?.model ?? '', { ...options, auto: !bot.model, botId: bot.id });
   }
 
-  updateSession(id: string, change: { title?: string; connectionId?: string; model?: string; auto?: boolean; mode?: string }): void {
+  updateSession(id: string, change: { title?: string; connectionId?: string; model?: string; auto?: boolean; mode?: string; effort?: Effort }): void {
     this.db
       .prepare(`UPDATE sessions SET title = coalesce(?, title), connection_id = coalesce(?, connection_id), model = coalesce(?, model),
-        auto = coalesce(?, auto), mode = coalesce(?, mode) WHERE id = ?`)
-      .run(change.title ?? null, change.connectionId ?? null, change.model ?? null, change.auto === undefined ? null : Number(change.auto), change.mode ?? null, id);
+        auto = coalesce(?, auto), mode = coalesce(?, mode), effort = coalesce(?, effort) WHERE id = ?`)
+      .run(change.title ?? null, change.connectionId ?? null, change.model ?? null, change.auto === undefined ? null : Number(change.auto), change.mode ?? null, change.effort ?? null, id);
   }
 
   deleteSession(id: string): void {

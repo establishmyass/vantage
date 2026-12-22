@@ -103,6 +103,8 @@ This reading covers your own plan on your own server. A product that serves othe
 
 Nothing about which model is good at what is written in the code, because it would be out of date in weeks. On "Auto", the model used last sees the list of everything connected, with the descriptions the vendors give and how much of each plan is used up, and picks one for the first message. The bot can look at the same list later, hand its chat to another model, or give a part of the work to one with `delegate`. When a plan runs out, an "Auto" chat moves on to another model. A chat where you picked the model waits for the reset.
 
+**Effort.** A provider's model list says which levels of thinking a model has. DeepSeek and Anthropic publish them. OpenAI does not, so its reasoning models are known by name. A chat keeps the level the user picked, or follows the setting, and the request gets the nearest one the model has. A model that lists none is not sent one, because a server that does not know the field may refuse the request.
+
 ## Permissions
 
 | Mode | What happens |

@@ -1,5 +1,5 @@
 import OpenAI from 'openai';
-import type { AssistantMessage, Credentials, ModelMessage, Picture, Provider, Reply, ToolCall } from '../types.ts';
+import { EFFORTS, type AssistantMessage, type Credentials, type ModelInfo, type ModelMessage, type Picture, type Provider, type Reply, type ToolCall } from '../types.ts';
 import { OUT_OF_QUOTA, ProviderError, toProviderError } from './errors.ts';
 
 type Item = OpenAI.Responses.ResponseInputItem;
@@ -24,7 +24,10 @@ function toolCall(id: string, name: string, json: string): ToolCall {
   return { type: 'tool_call', id, name, input: {}, error: `Arguments were not a JSON object: ${json.slice(0, 500)}` };
 }
 
-async function listModels(creds: Credentials): Promise<string[]> {
+/** OpenAI does not say in its list which models take an effort, or which levels. */
+const REASONS = /^(gpt-[5-9]|o\d)/;
+
+async function listModels(creds: Credentials): Promise<ModelInfo[]> {
   const response = await fetch(`${creds.baseUrl}/models`, {
     headers: { authorization: `Bearer ${creds.token}` },
     signal: AbortSignal.timeout(20_000),
@@ -34,11 +37,17 @@ async function listModels(creds: Credentials): Promise<string[]> {
   }
   // A ChatGPT plan answers with `models`; API keys get the usual `data`.
   const body = (await response.json()) as {
-    data?: { id: string }[];
+    /** DeepSeek adds the levels of thinking each model takes. */
+    data?: { id: string; effort?: { supported_levels?: string[] } }[];
     models?: { slug?: string; visibility?: string }[];
   };
   const plan = (body.models ?? []).flatMap((model) => (model.slug && model.visibility === 'list' ? [model.slug] : []));
-  return plan.length ? plan : (body.data ?? []).map((model) => model.id);
+  const listed = plan.length ? plan.map((id) => ({ id, effort: undefined })) : body.data ?? [];
+  return listed.map(({ id, effort }) => ({
+    id,
+    efforts: Array.isArray(effort?.supported_levels) ? EFFORTS.filter((level) => effort.supported_levels!.includes(level))
+      : creds.protocol === 'responses' && REASONS.test(id) ? ['low', 'medium', 'high', 'xhigh'] : [],
+  }));
 }
 
 // Responses API: OpenAI, xAI, ChatGPT plans, and any server that speaks it.
@@ -64,7 +73,6 @@ export const responses: Provider = {
   models: listModels,
 
   async complete(creds, request, onDelta) {
-    const reasons = /^(gpt-[5-9]|o\d)/.test(request.model);
     try {
       const stream = await connect(creds).responses.create(
         {
@@ -78,7 +86,7 @@ export const responses: Provider = {
           store: false,
           include: ['reasoning.encrypted_content'],
           prompt_cache_key: request.sessionId,
-          ...(reasons && { reasoning: { effort: request.effort } }),
+          ...(request.effort && { reasoning: { effort: request.effort } }),
           stream: true,
         },
         { signal: request.signal },
@@ -176,6 +184,7 @@ export const chat: Provider = {
               function: { name: tool.name, description: tool.description, parameters: tool.input },
             })),
           }),
+          ...(request.effort && { reasoning_effort: request.effort }),
           stream: true,
           stream_options: { include_usage: true },
         },
@@ -233,7 +242,8 @@ export const chat: Provider = {
               role: 'assistant',
               content: text || null,
               ...(toolCalls.length && { tool_calls: toolCalls }),
-              ...(thinking && toolCalls.length && { reasoning_content: thinking }),
+              // DeepSeek wants it back from every turn of a chat with tools, also from those that called none.
+              ...(thinking && request.tools.length && { reasoning_content: thinking }),
             }],
           },
         },

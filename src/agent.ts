@@ -408,7 +408,7 @@ export class Agent {
     onDelta: (delta: Delta) => void = () => {},
     run?: Run,
   ): Promise<Reply> {
-    const effort = (this.#store.setting('effort') ?? 'high') as Effort;
+    const wanted = this.#store.session(request.sessionId)?.effort ?? (this.#store.setting('effort') ?? 'high') as Effort;
     let patience = this.#timing.silenceMs;
     return this.#keepTrying(request.sessionId, request.signal, async () => {
       const silence = new AbortController();
@@ -417,6 +417,7 @@ export class Agent {
       try {
         const { provider, creds } = await this.#models.open(request.connectionId);
         const signal = AbortSignal.any([request.signal, silence.signal]);
+        const effort = await this.#models.effort(request.connectionId, request.model, wanted);
         const reply = await provider.complete(creds, { ...request, effort, signal, alive }, onDelta);
         this.#store.recordUsage(request.sessionId, request.model, reply.usage);
         return reply;

@@ -34,14 +34,19 @@ export type Usage = { input: number; output: number; cached: number };
 
 export type ToolSpec = { name: string; description: string; input: Record<string, unknown> };
 
-export type Effort = 'low' | 'medium' | 'high' | 'xhigh';
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type Effort = (typeof EFFORTS)[number];
+
+/** A model as its provider lists it. `efforts` are the levels it can be told to think at, and empty when there is no choice. */
+export type ModelInfo = { id: string; efforts: Effort[] };
 
 export type ModelRequest = {
   model: string;
   system: string;
   tools: ToolSpec[];
   messages: ModelMessage[];
-  effort: Effort;
+  /** One of the model's own levels, or undefined to leave it to the provider. */
+  effort?: Effort;
   sessionId: string;
   signal: AbortSignal;
   /** Called for everything that arrives, so a connection that has gone silent can be told from a slow thinker. */
@@ -62,7 +67,7 @@ export type Credentials = { id: string; protocol: Protocol; baseUrl: string; aut
 
 export interface Provider {
   complete(creds: Credentials, request: ModelRequest, onDelta: (delta: Delta) => void): Promise<Reply>;
-  models(creds: Credentials): Promise<string[]>;
+  models(creds: Credentials): Promise<ModelInfo[]>;
 }
 
 /**
@@ -94,6 +99,8 @@ export type Session = {
   auto: boolean;
   /** This chat's own permission mode, if it differs from its bot's. */
   mode: string | null;
+  /** How hard its model thinks, if the user chose it for this chat. */
+  effort: Effort | null;
   botId: string;
   running: boolean;
   updatedAt: number;

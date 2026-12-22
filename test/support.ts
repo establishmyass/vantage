@@ -28,12 +28,12 @@ export type Scripted = {
 };
 
 /** A model server that speaks one of the three wire formats, plays back scripted replies, and keeps every request. */
-export async function fakeModel(protocol: Protocol, script: (Scripted | ((body: any) => Scripted))[]) {
+export async function fakeModel(protocol: Protocol, script: (Scripted | ((body: any) => Scripted))[], models: object[] = [{ id: 'test-model', type: 'model' }]) {
   const requests: any[] = [];
   const server = createServer(async (request, response) => {
     if (request.method !== 'POST') {
       response.setHeader('content-type', 'application/json');
-      return void response.end(JSON.stringify({ data: [{ id: 'test-model', type: 'model' }], has_more: false }));
+      return void response.end(JSON.stringify({ data: models, has_more: false }));
     }
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk);

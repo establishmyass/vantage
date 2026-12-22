@@ -90,6 +90,46 @@ async function boot(dataDir: string, port: number, code: () => string = () => ''
   };
 }
 
+test('each chat thinks as hard as the user picked, at a level its model has', { timeout: 60_000 }, async () => {
+  const dataDir = tempDir();
+  const levels = (id: string, ...supported_levels: string[]) => ({ id, effort: { supported_levels } });
+  const model = await fakeModel('chat', [{ thinking: 'Hm.', text: 'One.' }, { text: 'Two.' }, { text: 'Three.' }, { text: 'Four.' }, { text: 'Five.' }],
+    [levels('deep', 'low', 'high', 'max', 'unheard-of'), { id: 'plain' }]);
+  const { code } = enroll(dataDir);
+  const app = await boot(dataDir, 18_796, code);
+  await app.login();
+  const { connection, models } = (await app.call('POST', '/api/connections', { baseUrl: model.url, protocol: 'chat', key: API_KEY })).body;
+  assert.deepEqual(models, [{ id: 'deep', efforts: ['low', 'high', 'max'] }, { id: 'plain', efforts: [] }]);
+  const store = new Store(join(dataDir, 'private/vantage.db'), new Vault(MASTER_KEY));
+  const start = async (body: object) => (await app.call('POST', '/api/sessions', { connectionId: connection.id, model: 'deep', ...body })).body;
+  const ask = async (id: string) => {
+    const count = model.requests.length;
+    await app.call('POST', `/api/sessions/${id}/messages`, { text: 'Go' });
+    while (model.requests.length === count || store.session(id)!.running) await new Promise((resolve) => setTimeout(resolve, 20));
+    return model.requests[count];
+  };
+
+  const chat = await start({ effort: 'max' });
+  assert.equal(chat.effort, 'max');
+  assert.equal((await ask(chat.id)).reasoning_effort, 'max');
+  assert.equal((await app.call('PATCH', `/api/sessions/${chat.id}`, { effort: 'low' })).status, 200);
+  const next = await ask(chat.id);
+  assert.equal(next.reasoning_effort, 'low', 'a change counts from the next request');
+  assert.equal(next.messages.find((message: { role: string }) => message.role === 'assistant').reasoning_content, 'Hm.', 'reasoning goes back also from a turn without a tool call');
+  assert.equal((await app.call('PATCH', `/api/sessions/${chat.id}`, { effort: 'huge' })).status, 400);
+
+  const usual = await start({});
+  assert.equal(usual.effort, null);
+  await app.call('PUT', '/api/settings', { effort: 'medium' });
+  assert.equal((await ask(usual.id)).reasoning_effort, 'high', 'the setting, at the nearest level this model has');
+  await app.call('PUT', '/api/settings', { effort: 'max' });
+  assert.equal((await ask(usual.id)).reasoning_effort, 'max');
+  assert.ok(!('reasoning_effort' in await ask((await start({ model: 'plain', effort: 'low' })).id)), 'a model that lists no levels is not sent one');
+  store.db.close();
+  await app.stop('SIGTERM');
+  model.close();
+});
+
 test('the whole program: sign-in, chat over the event stream, kill, restart, resume', { timeout: 60_000 }, async () => {
   const dataDir = tempDir();
   const port = 18_787;
@@ -121,7 +161,7 @@ test('the whole program: sign-in, chat over the event stream, kill, restart, res
   assert.equal((await app.call('POST', '/api/connections', { baseUrl: 'file:///etc/passwd', protocol: 'chat' })).status, 400);
   assert.equal((await app.call('POST', '/api/connections', { baseUrl: 'http://127.0.0.1:1/v1', protocol: 'chat' })).status, 400);
   const { connection, models } = (await app.call('POST', '/api/connections', { baseUrl: model.url, protocol: 'chat', key: API_KEY })).body;
-  assert.deepEqual(models, ['test-model']);
+  assert.deepEqual(models, [{ id: 'test-model', efforts: [] }]);
   const state = (await app.call('GET', '/api/state')).body;
   assert.equal(state.connections.length, 1, 'a connection that failed is not kept');
   assert.ok(!JSON.stringify(state).includes(API_KEY));

@@ -77,6 +77,7 @@ let nextMode;
 /** The bot and model the next new chat starts with, once the user picks them. */
 let nextBot;
 let nextModel;
+let nextEffort;
 const modelLists = new Map();
 
 const currentSession = () => sessions.find((session) => session.id === current);
@@ -795,7 +796,7 @@ const AUTO = 'auto';
 /** Every model there is to pick, grouped by where it runs. */
 const modelGroups = () => [
   ...readyAgents().map((agent) => ({ id: `agent:${agent.id}`, label: agent.label, models: agent.models.length ? agent.models : [{ id: '', name: agent.label }] })),
-  ...state.connections.map(({ id, label }) => ({ id, label, models: (modelLists.get(id) ?? []).map((name) => ({ id: name, name })) })),
+  ...state.connections.map(({ id, label }) => ({ id, label, models: (modelLists.get(id) ?? []).map(({ id, efforts }) => ({ id, name: id, efforts })) })),
 ];
 const modelOptions = (groups) => groups.map(({ id, label, models }) => el('optgroup', { label }, ...models.map((model) => el('option', { value: JSON.stringify([id, model.id]), textContent: model.name }))));
 
@@ -816,8 +817,29 @@ function renderModels() {
     select.prepend(el('option', { value: '', textContent: 'Choose a model', disabled: true }));
     select.value = '';
   }
+  renderEffort(home?.models.find((model) => model.id === picked.model)?.efforts ?? []);
   updateSend();
 }
+
+const EFFORTS = { low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Extra high', max: 'Max' };
+/** The level nearest to the one asked for, as the server picks it. */
+const nearestEffort = (wanted, efforts) => {
+  const away = (from, to) => Math.abs(Object.keys(EFFORTS).indexOf(from) - Object.keys(EFFORTS).indexOf(to));
+  return efforts.toSorted((a, b) => away(a, wanted) - away(b, wanted) || away(a, 'high') - away(b, 'high'))[0];
+};
+
+/** Only the levels the picked model has, and nothing for one without a choice. */
+function renderEffort(efforts) {
+  const session = currentSession();
+  $('effort').hidden = !efforts.length || $('model').hidden;
+  $('effort').replaceChildren(...efforts.map((value) => el('option', { value, textContent: `${EFFORTS[value]} effort` })));
+  $('effort').value = nearestEffort((session ? session.effort : nextEffort) ?? state.settings.effort, efforts) ?? '';
+}
+$('effort').onchange = () => {
+  const effort = $('effort').value;
+  if (current) act(() => api('PATCH', `/sessions/${current}`, { effort }));
+  else nextEffort = effort;
+};
 
 const pickedModel = () => {
   if ($('model').value === AUTO) return { auto: true };
@@ -827,7 +849,10 @@ const pickedModel = () => {
 
 $('model').onchange = () => {
   if (current) act(() => api('PATCH', `/sessions/${current}`, pickedModel()));
-  else nextModel = pickedModel();
+  else {
+    nextModel = pickedModel();
+    renderModels();
+  }
   updateSend();
 };
 
@@ -958,8 +983,9 @@ $('composer').onsubmit = async (event) => {
   const sent = await act(async () => {
     let id = current;
     if (!id) {
-      id = (await api('POST', '/sessions', { ...pickedModel(), mode: nextMode, botId: botOf()?.id })).id;
+      id = (await api('POST', '/sessions', { ...pickedModel(), mode: nextMode, effort: nextEffort, botId: botOf()?.id })).id;
       nextModel = undefined;
+      nextEffort = undefined;
     }
     if (spoken) voiced = { session: id };
     const files = [];
@@ -1423,9 +1449,9 @@ async function behaviourPane() {
   const error = el('p', { className: 'error', role: 'alert' });
   const save = saver(error);
   const effort = el('select', { onchange: () => save({ effort: effort.value }) },
-    ...[['low', 'Low: fastest and cheapest'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high: slowest and most thorough']].map(([value, textContent]) => el('option', { value, textContent, selected: settings.effort === value })));
+    ...[['low', 'Low: fastest and cheapest'], ['medium', 'Medium'], ['high', 'High'], ['xhigh', 'Extra high'], ['max', 'Max: slowest and most thorough']].map(([value, textContent]) => el('option', { value, textContent, selected: settings.effort === value })));
   return [
-    el('section', { className: 'group' }, el('h3', { textContent: 'Thinking effort' }), effort, el('p', { textContent: 'Used by models that let you choose. Subscription agents use their own setting.' })),
+    el('section', { className: 'group' }, el('h3', { textContent: 'Thinking effort' }), effort, el('p', { textContent: 'For chats where you have not picked one next to the model. A model without this level uses the nearest one it has. Subscription agents use their own setting.' })),
     el('section', { className: 'group' }, el('h3', { textContent: 'Learning' }),
       el('label', { className: 'check' },
         el('input', { type: 'checkbox', checked: settings.reviewMemory, onchange: (event) => save({ reviewMemory: event.target.checked }) }),

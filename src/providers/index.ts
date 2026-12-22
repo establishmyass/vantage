@@ -1,7 +1,7 @@
 import { AGENTS, agentOf, connectionOf, type Agents } from '../agents.ts';
 import { errorText, log } from '../log.ts';
 import { inWordsOnly } from '../pictures.ts';
-import type { Credentials, Protocol, Provider } from '../types.ts';
+import { EFFORTS, type Credentials, type Effort, type ModelInfo, type Protocol, type Provider } from '../types.ts';
 import type { Connection, Store } from '../store.ts';
 import { anthropic } from './anthropic.ts';
 import { ChatGptAuth, type Endpoints } from './chatgpt.ts';
@@ -47,6 +47,12 @@ export const PRESETS: Preset[] = [
   { id: 'openrouter', label: 'OpenRouter', protocol: 'chat', baseUrl: 'https://openrouter.ai/api/v1' },
 ];
 
+/** The level nearest to the one asked for, since models differ in which they have. Of two as near, the one nearer to high. */
+export function nearestEffort(wanted: Effort, efforts: Effort[]): Effort | undefined {
+  const away = (from: Effort, to: Effort) => Math.abs(EFFORTS.indexOf(from) - EFFORTS.indexOf(to));
+  return efforts.toSorted((a, b) => away(a, wanted) - away(b, wanted) || away(a, 'high') - away(b, 'high'))[0];
+}
+
 /** One model that could do a piece of work, over an API or through an agent. */
 export type Choice = { name: string; connectionId: string; model: string; about: string };
 
@@ -59,7 +65,7 @@ export class Models {
   readonly chatgpt: ChatGptAuth;
   #store: Store;
   #agents: Agents | undefined;
-  #lists = new Map<string, { at: number; models: string[] }>();
+  #lists = new Map<string, { at: number; models: ModelInfo[] }>();
   #resting = new Map<string, number>();
 
   constructor(store: Store, { endpoints, agents }: { endpoints?: Endpoints; agents?: Agents } = {}) {
@@ -78,7 +84,14 @@ export class Models {
     return { provider: PROVIDERS[protocol], creds: { id, protocol, baseUrl, auth, token }, connection };
   }
 
-  async list(connectionId: string): Promise<string[]> {
+  /** The level to ask a model for, or undefined when it has none or its provider cannot say right now. */
+  async effort(connectionId: string, model: string, wanted: Effort): Promise<Effort | undefined> {
+    // Levels do not change by the hour, so an old list will do and no request waits for a new one.
+    const models = this.#lists.get(connectionId)?.models ?? await this.list(connectionId).catch(() => []);
+    return nearestEffort(wanted, models.find(({ id }) => id === model)?.efforts ?? []);
+  }
+
+  async list(connectionId: string): Promise<ModelInfo[]> {
     const known = this.#lists.get(connectionId);
     if (known && Date.now() - known.at < LIST_FRESH_MS) return known.models;
     const { provider, creds } = await this.open(connectionId);
@@ -111,7 +124,7 @@ export class Models {
     const rested = (connectionId: string) => (this.#resting.get(connectionId) ?? 0) <= Date.now();
     const apis = await Promise.all(this.#store.connections().filter(({ id }) => rested(id)).map(async ({ id, label }): Promise<Choice[]> => {
       try {
-        return (await this.list(id)).slice(0, MAX_LISTED).map((model) => ({ name: `${label}/${model}`, connectionId: id, model, about: '' }));
+        return (await this.list(id)).slice(0, MAX_LISTED).map(({ id: model }) => ({ name: `${label}/${model}`, connectionId: id, model, about: '' }));
       } catch (error) {
         log('warn', 'models.list_failed', { connection: id, error: errorText(error) });
         return [];

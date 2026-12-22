@@ -56,6 +56,8 @@ Under Settings, Models, or in the setup questions.
 
 **API keys** are stored encrypted.
 
+**Thinking effort** is next to the model under the message box, for models that say which levels they have. Each chat keeps its own. Chats where you picked none follow Settings, Behaviour.
+
 ## Alerts
 
 Under Settings, Alerts. Each channel has a button to send a test.

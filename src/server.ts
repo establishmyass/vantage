@@ -32,7 +32,7 @@ import { NAME, type Secrets } from './secrets.ts';
 import { slackSetup } from './slack.ts';
 import type { Bot, Store } from './store.ts';
 import type { Tasks } from './tasks.ts';
-import type { AgentEvent, Protocol, StoredMessage } from './types.ts';
+import { EFFORTS, type AgentEvent, type Protocol, type StoredMessage } from './types.ts';
 
 const COOKIE = 'vantage_login';
 const LOGIN_DAYS = 30;
@@ -266,10 +266,11 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     return bot;
   };
 
-  /** Which model and permission mode a chat should use, remembered as the starting point for the next one. */
+  /** What a chat should use. The model is remembered as the starting point for the next one. */
   const chosen = (body: Record<string, unknown>) => {
     const connectionId = optionalText(body, 'connectionId');
     const mode = optionalText(body, 'mode');
+    const effort = optionalText(body, 'effort');
     // An agent may offer a single model without a name.
     const model = typeof body.model === 'string' ? body.model.trim() : undefined;
     const auto = typeof body.auto === 'boolean' ? body.auto : connectionId ? false : undefined;
@@ -277,7 +278,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     if (auto !== undefined) store.setSetting('auto_model', auto ? 'on' : 'off');
     if (connectionId) store.setSetting('last_connection', connectionId);
     if (connectionId && model !== undefined) store.setSetting('last_model', model);
-    return { connectionId, model, auto, mode: mode && oneOf(mode, MODES, 'mode') };
+    return { connectionId, model, auto, mode: mode && oneOf(mode, MODES, 'mode'), effort: effort ? oneOf(effort, EFFORTS, 'effort') : undefined };
   };
 
   const state = () => ({
@@ -310,10 +311,10 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     ['POST', /^\/api\/sessions$/, ({ body }) => {
       const botId = optionalText(body, 'botId');
       if (botId) requireBot(botId);
-      const { connectionId = '', model = '', auto, mode } = chosen(body);
+      const { connectionId = '', model = '', auto, mode, effort } = chosen(body);
       if (auto === false && !connectionId) throw new HttpError(400, 'Pick a model first.');
       // With no model named, the chat starts on its bot's.
-      const session = auto || connectionId ? store.createSession(auto ? '' : connectionId, auto ? '' : model, { auto, mode, botId }) : store.startChat({ botId, mode });
+      const session = auto || connectionId ? store.createSession(auto ? '' : connectionId, auto ? '' : model, { auto, mode, effort, botId }) : store.startChat({ botId, mode, effort });
       agent.events.emit('sessions');
       return session;
     }],
@@ -447,7 +448,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       if (tokens !== undefined) store.setSetting('limit_tokens', tokens);
       // The setup in the terminal picks the first bot's personality.
       if (chosenPersona) store.updateBot(store.bots()[0]!.id, { persona: oneOf(chosenPersona, Object.keys(PERSONAS) as Persona[], 'persona') });
-      if (effort) store.setSetting('effort', oneOf(effort, ['low', 'medium', 'high', 'xhigh'], 'effort'));
+      if (effort) store.setSetting('effort', oneOf(effort, EFFORTS, 'effort'));
       if (typeof body.reviewMemory === 'boolean') store.setSetting('review_memory', body.reviewMemory ? 'on' : 'off');
       if (timezone) store.setSetting('timezone', oneOf(timezone, [...Intl.supportedValuesOf('timeZone'), 'UTC'], 'timezone'));
     }],
