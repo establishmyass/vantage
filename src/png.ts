@@ -12,6 +12,8 @@ const BLOCK = 16;
 const VISIBLE = 12;
 /** A text cursor is this wide at most. */
 const CARET = 3;
+/** And no cursor is shorter than this. A comma that was a full stop is, and it changes a price. */
+const CARET_HEIGHT = 8;
 
 /** Reads the kind of PNG Chromium writes for a screenshot: eight bits a colour, not interlaced. */
 export function decodePng(file: Buffer): Pixels {
@@ -112,8 +114,8 @@ export function enlarge({ width, data }: Pixels, region: Region, scale: number):
 }
 
 /**
- * What a person would see change from `a` to `b`, inside `within` and leaving out the blocks in `skip`. A change no
- * wider than a text cursor is that cursor blinking, so it does not count. The two pictures have the same size.
+ * What a person would see change from `a` to `b`, inside `within` and leaving out the blocks in `skip`. A change
+ * shaped like a text cursor is that cursor blinking, so it does not count. The two pictures have the same size.
  */
 export function difference(a: Pixels, b: Pixels, within: Region = { x: 0, y: 0, width: a.width, height: a.height }, skip?: Set<number>): Difference | undefined {
   const blocks = new Set<number>();
@@ -132,5 +134,7 @@ export function difference(a: Pixels, b: Pixels, within: Region = { x: 0, y: 0, 
       bottom = y;
     }
   }
-  return right - left < CARET ? undefined : { box: { x: left, y: top, width: right - left + 1, height: bottom - top + 1 }, blocks };
+  // Cut off by the edge of what is compared, a cursor may look as short as a comma.
+  const tall = bottom - top + 1 >= CARET_HEIGHT || top <= within.y || bottom >= within.y + within.height - 1;
+  return right < 0 || (right - left < CARET && tall) ? undefined : { box: { x: left, y: top, width: right - left + 1, height: bottom - top + 1 }, blocks };
 }

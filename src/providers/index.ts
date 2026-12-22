@@ -10,14 +10,15 @@ import { chat, responses } from './openai.ts';
 
 /**
  * Lets a model that cannot see go on in a chat with pictures. When a request is turned down and goes through without
- * them, they were the reason, and from then on that model gets words in their place.
+ * them, they were the reason, and from then on that model gets words in their place. Only in that chat, because the
+ * reason may be one picture and not the model.
  */
 function sighted(provider: Provider): Provider {
   const blind = new Set<string>();
   return {
     models: (creds) => provider.models(creds),
     async complete(creds, request, onDelta) {
-      const model = `${creds.id} ${request.model}`;
+      const model = `${creds.id} ${request.model} ${request.sessionId}`;
       const words = { ...request, messages: inWordsOnly(request.messages) };
       if (blind.has(model)) return provider.complete(creds, words, onDelta);
       try {

@@ -224,6 +224,8 @@ export function webAddress(address: string): string {
 export class Browser {
   readonly events = new EventEmitter<{ changed: []; frame: [Frame]; returned: [] }>().setMaxListeners(0);
   holder: Holder = 'bot';
+  /** How often the user took it, so work that began before can tell even after they gave it back. */
+  takeovers = 0;
   #dataDir: string;
   #executable: string;
   #process: ChildProcess | undefined;
@@ -448,6 +450,7 @@ export class Browser {
   }
 
   take(): void {
+    this.takeovers++;
     this.holder = 'user';
     this.events.emit('changed');
   }

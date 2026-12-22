@@ -40,7 +40,7 @@ type Shot = {
 type Observation = Shot & { id: string; pointer: Point; takenAt: number };
 
 const KEPT = 6;
-/** How far around a target the page has to be as it was. */
+/** How far above and below a target the page has to be as it was, over its full width: what a button belongs to often stands at the other end of its row. */
 const AROUND = 24;
 /** A page that looks the same for this long has settled. */
 const QUIET_MS = 300;
@@ -63,9 +63,15 @@ class TakenOver extends Error {}
 
 const STATE = `(() => {
   let at = document.activeElement;
-  while (at?.shadowRoot?.activeElement) at = at.shadowRoot.activeElement;
+  let [left, top] = [0, 0];
+  for (let inner; (inner = at?.shadowRoot?.activeElement ?? at?.contentDocument?.activeElement); at = inner) {
+    if (at.shadowRoot) continue;
+    const frame = at.getBoundingClientRect();
+    left += frame.x + at.clientLeft;
+    top += frame.y + at.clientTop;
+  }
   const box = at && at !== document.body && at !== document.documentElement ? at.getBoundingClientRect() : null;
-  return { loading: document.readyState !== 'complete', focus: box && { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) } };
+  return { loading: document.readyState !== 'complete', focus: box && { x: Math.round(left + box.x), y: Math.round(top + box.y), width: Math.round(box.width), height: Math.round(box.height) } };
 })()`;
 
 const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text).replace(/\s+/g, ' ').trim();
@@ -140,8 +146,10 @@ class OpenTab {
   #browser: Browser;
   #loading = false;
   #signal: AbortSignal;
+  #takeovers: number;
 
   constructor(browser: Browser, page: Page, signal: AbortSignal) {
+    this.#takeovers = browser.takeovers;
     this.#browser = browser;
     this.page = page;
     this.#signal = signal;
@@ -172,10 +180,10 @@ class OpenTab {
     }
   }
 
-  /** Nothing more is seen or done once the user has the browser. */
+  /** Nothing more is seen or done once the user has taken the browser, even if they gave it back since. */
   check(): void {
     this.#signal.throwIfAborted();
-    if (this.#browser.holder === 'user') throw new TakenOver('The user took control of the browser.');
+    if (this.#browser.holder === 'user' || this.#browser.takeovers !== this.#takeovers) throw new TakenOver('The user took control of the browser.');
   }
 
   rest(ms: number): Promise<void> {
@@ -230,9 +238,9 @@ class OpenTab {
   }
 
   async strokes(events: object[]): Promise<void> {
-    // The page takes them in the order they were sent, so there is no need to wait for each.
-    for (let from = 0; from < events.length; from += 100) {
-      await Promise.all(events.slice(from, from + 100).map((event) => this.send('Input.dispatchKeyEvent', event)));
+    // The page takes them in the order they were sent, so there is no need to wait for each. Few at a time, because those already sent still arrive once the user takes over.
+    for (let from = 0; from < events.length; from += 20) {
+      await Promise.all(events.slice(from, from + 20).map((event) => this.send('Input.dispatchKeyEvent', event)));
     }
   }
 
@@ -353,7 +361,7 @@ class Sight {
       } catch (error) {
         // What was done has to reach the bot, or it would do it again.
         if (!said || signal.aborted) throw error;
-        return { text: `${said} There is no new picture: ${errorText(error)}${error instanceof TakenOver ? '' : ' Look again before you go on.'}`, isError: failed };
+        return { text: `${said} There is no new picture: ${errorText(error)}${this.#browser.holder === 'user' ? '' : ' Look again before you go on.'}`, isError: failed };
       }
     });
   }
@@ -381,21 +389,22 @@ class Sight {
     let now = await tab.shoot();
     const elsewhere = moved(now, seen);
     if (elsewhere) return elsewhere;
-    const spots = actions.flatMap(pointsOf);
+    const spots: Region[] = actions.flatMap(pointsOf).map(({ x, y }) => ({ x, y, width: 0, height: 0 }));
     // Keys go to whatever has the focus, unless a click comes first and moves it.
     if (usesKeys(actions.find((action) => usesKeys(action) || action.type === 'click' || action.type === 'drag'))) {
       if (JSON.stringify(now.focus) !== JSON.stringify(seen.focus)) return 'the keyboard types into something else now';
-      if (seen.focus) spots.push({ x: seen.focus.x + seen.focus.width / 2, y: seen.focus.y + seen.focus.height / 2 });
+      // All of it: in a frame from another site, only the look of it tells which field has the focus.
+      if (seen.focus) spots.push(seen.focus);
     }
-    const changed = () => spots.find(({ x, y }) =>
-      difference(seen.pixels, now.pixels, { x: Math.round(x) - AROUND, y: Math.round(y) - AROUND, width: 2 * AROUND + 1, height: 2 * AROUND + 1 }, seen.moving));
+    const changed = () => spots.find(({ y, height }) =>
+      difference(seen.pixels, now.pixels, { x: 0, y: Math.round(y) - AROUND, width: seen.width, height: height + 2 * AROUND + 1 }, seen.moving));
     if (changed() && at(this.#pointerOn(tab)) !== at(seen.pointer)) {
       // Something may only be lit up under the pointer. With the pointer back where it was, only a real change is left.
       await this.#point(tab, seen.pointer);
       now = await tab.shoot();
     }
     const spot = changed();
-    if (spot) return `the page has changed around ${at(spot)} since`;
+    if (spot) return `the page has changed around ${at({ x: spot.x + spot.width / 2, y: spot.y + spot.height / 2 })} or beside it since`;
     // The pointer goes to the target first, so what lights up under it does not pass for the effect of the click.
     const [first] = actions;
     if (first?.type !== 'click') return now;
@@ -407,15 +416,18 @@ class Sight {
   async #perform(tab: OpenTab, actions: Action[]): Promise<{ done: number; why?: string }> {
     const { url } = this.#browser.view().tabs.find(({ id }) => id === tab.page.id) ?? {};
     for (const [done, action] of actions.entries()) {
+      let begun = false;
       try {
         tab.check();
+        begun = true;
         const target = pointsOf(action).at(-1);
         if (target) this.#pointer = { ...target, tab: tab.page.id };
         await tab.perform(action);
         if (action.type !== 'open') await tab.arrived();
       } catch (error) {
-        if (error instanceof TakenOver) return { done, why: 'the user took control of the browser' };
-        return { done, why: `action ${done + 1} (${inWords(action, false)}) failed, and may have taken effect in part: ${errorText(error)}` };
+        const inPart = `action ${done + 1} (${inWords(action, false)})`;
+        if (error instanceof TakenOver) return { done, why: `the user took control of the browser${begun ? ` during ${inPart}, which may have taken effect in part` : ''}` };
+        return { done, why: `${inPart} failed, and may have taken effect in part: ${errorText(error)}` };
       }
       if (done === actions.length - 1) break;
       const { active, tabs } = this.#browser.view();
@@ -475,6 +487,7 @@ const ACTIONS = [
 export function screenTools(browser: Browser, held: (sessionId: string) => string): Tool[] {
   const sight = new Sight(browser);
   const taken = () => browser.holder === 'user';
+  const interrupted = (sessionId: string) => (taken() ? held(sessionId) : 'The user took control of the browser for a moment and has handed it back. The page may have changed, so look again before you go on.');
   return [
     {
       name: 'screen_look',
@@ -494,7 +507,7 @@ export function screenTools(browser: Browser, held: (sessionId: string) => strin
         if (!observation !== !region) throw new Error('To enlarge a part, give both the picture’s id as observation and the region. For a new picture, give neither.');
         if (observation && region) return sight.zoom(observation, region);
         return sight.look(signal).catch((error) => {
-          if (error instanceof TakenOver) return held(sessionId);
+          if (error instanceof TakenOver) return interrupted(sessionId);
           throw error;
         });
       },
@@ -517,7 +530,7 @@ export function screenTools(browser: Browser, held: (sessionId: string) => strin
       async run(input: Act, { sessionId, signal }) {
         if (taken()) return held(sessionId);
         const output = await sight.act(input, signal).catch((error) => {
-          if (error instanceof TakenOver) return held(sessionId);
+          if (error instanceof TakenOver) return interrupted(sessionId);
           throw error;
         });
         // Taken over halfway: what was done, and that the chat hears when it is over.

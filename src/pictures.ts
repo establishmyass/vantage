@@ -14,8 +14,14 @@ const FULL = { size: 18_000_000, count: 80 };
 
 type Found = { mediaType: string; width: number; height: number };
 
-/** The kind and size of a picture as its own bytes tell it, or undefined if it is none that models take. */
+/** The kind and size of a picture as its own bytes tell it, or undefined if it is none that models take, or is cut off. */
 export function inspect(bytes: Buffer): Found | undefined {
+  const found = header(bytes);
+  const whole = found?.mediaType === 'image/png' ? bytes.includes('IEND') : found?.mediaType === 'image/webp' ? bytes.length >= bytes.readUInt32LE(4) + 8 : true;
+  return found?.width && found.height && whole ? found : undefined;
+}
+
+function header(bytes: Buffer): Found | undefined {
   const name = (from: number, to: number) => bytes.toString('latin1', from, to);
   try {
     if (name(1, 4) === 'PNG') return { mediaType: 'image/png', width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
@@ -49,7 +55,7 @@ export function fitPictures(results: ToolResult[]): ToolResult[] {
       const bytes = Buffer.from(data, 'base64');
       const found = inspect(bytes);
       const picture = bytes.toString('base64');
-      const problem = !found ? 'it is not a PNG, JPEG, GIF or WebP'
+      const problem = !found ? 'it is not a whole PNG, JPEG, GIF or WebP'
         : picture.length > MAX_SIZE ? 'its file is too large'
         : Math.max(found.width, found.height) > MAX_SIDE ? `at ${found.width} by ${found.height} pixels it is too large`
         : count >= TURN.count || size + picture.length > TURN.size ? 'too many came at once'

@@ -12,7 +12,7 @@ A personal AI agent that runs around the clock on your own server. You talk to i
 - **Routines.** Standing work that starts on a schedule, when a web page changes, when mail arrives, or when another service calls its address. Quiet checks cost no model call.
 - **Workflows.** A chore the bot did once runs again without a model: the same steps every time, at no cost, by hand or from a routine.
 - **A browser you can watch.** One Chromium that keeps its logins. The bot signs in with your saved passwords and authenticator codes, and gets past CAPTCHAs through a solving service if you set one up. Take over for a passkey or a code sent to your phone, and hand it back.
-- **It sees the page.** Where text is not enough, such as a map, a chart or a drawn button, the bot looks at a picture and uses the mouse and keyboard. If the page has changed since it looked, nothing is clicked. Open a step to see what it saw and where it clicked.
+- **It sees the page.** Where text is not enough, such as a map, a chart or a drawn button, the bot looks at a picture and uses the mouse and keyboard. If the page has changed there since it looked, nothing is clicked. Open a step to see what it saw and where it clicked.
 - **Your apps.** Linear, Notion, Sentry, Vercel, Supabase or any MCP server, with a Sign in button for apps that ask. Web search and reading, one mailbox, GitHub, Stripe, and stock trading through Alpaca (play money until you switch).
 - **From anywhere.** The web app installs on a phone. Telegram, Slack and Discord work like the app, with buttons for every question. Speak instead of typing, in any of them, and hear the answer.
 - **Files and secrets.** Attach files and pictures, and download what the bot makes. It uses passwords and keys without seeing them.

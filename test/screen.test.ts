@@ -40,6 +40,17 @@ button{width:120px;height:40px}.lit:hover{background:#c00;color:#fff;transition:
 <input id="range" type="range" value="0" style="left:400px;top:20px;width:300px;height:30px;margin:0">
 <p id="news" style="left:900px;top:20px;margin:0;width:200px;height:40px">Old news</p>`;
 
+/** Rows whose buttons look the same, so only the other end of a row tells which it is. */
+const INBOX = `<!doctype html><meta charset="utf-8"><title>Inbox</title><style>body{margin:0;font:16px sans-serif}div{height:40px;position:relative}button{position:absolute;left:1100px;top:4px;width:100px;height:32px}</style><body><script>
+const names = ['Spam offer', 'Newsletter'];
+const draw = () => { document.body.innerHTML = ''; for (const name of names) { const row = document.createElement('div'); row.textContent = name; const button = document.createElement('button'); button.textContent = 'Delete'; button.onclick = () => fetch('/hit?' + encodeURIComponent(name)); row.append(button); document.body.append(row); } };
+draw();
+</script>`;
+
+/** A price, and two fields in a frame. */
+const FORM = `<!doctype html><meta charset="utf-8"><title>Form</title><style>body{margin:0}#price{position:absolute;left:20px;top:300px;font:20px sans-serif}iframe{position:absolute;left:20px;top:20px;width:400px;height:200px}</style>
+<p id="price">€1.000</p><iframe srcdoc='<input id="one" style="position:absolute;left:10px;top:10px"><input id="two" style="position:absolute;left:10px;top:90px">'></iframe>`;
+
 /** Something that never stands still, with a button under it. */
 const FILM = `<!doctype html><title>Film</title><style>body{margin:0}canvas{display:block}</style><canvas id="c" width="400" height="300" onclick="fetch('/hit?stopped')"></canvas><script>
 const pen = c.getContext('2d'); let n = 0;
@@ -60,7 +71,7 @@ async function desk(t: TestContext, mode = 'full') {
     if (request.url!.startsWith('/hit?')) hits.push(request.url!.slice(5));
     if (request.url === '/slow') await sleep(1000);
     response.setHeader('content-type', 'text/html');
-    response.end({ '/canvas': CANVAS, '/film': FILM, '/photo': PHOTO, '/desk': DESK }[request.url!] ?? `<!doctype html><title>Page ${request.url}</title>`);
+    response.end({ '/canvas': CANVAS, '/film': FILM, '/photo': PHOTO, '/desk': DESK, '/inbox': INBOX, '/form': FORM }[request.url!] ?? `<!doctype html><title>Page ${request.url}</title>`);
   }).listen(0, '127.0.0.1');
   await once(site, 'listening');
   const base = `http://127.0.0.1:${(site.address() as AddressInfo).port}`;
@@ -119,7 +130,7 @@ test('the bot sees the page, presses a button that is only pixels, and cannot ac
 
   const stale = await act(seen, { type: 'click', x: 360, y: 220 });
   assert.equal(stale.isError, true);
-  assert.match(stale.text, /^Not done, because the page has changed around 360, 220 since\. Nothing was clicked or typed\./);
+  assert.match(stale.text, /^Not done, because the page has changed around 360, 220 or beside it since\. Nothing was clicked or typed\./);
   assert.equal(idOf(stale), idOf(paid), 'the refusal carries the page as it is now');
   assert.deepEqual(colour(stale, 310, 210), GREEN);
   assert.deepEqual(hits, ['paid'], 'nothing was pressed twice');
@@ -164,7 +175,7 @@ test('an action is refused when the page is not what the picture showed, and onl
 
   seen = await look();
   await browser.evaluate('dead.textContent = "Launch"');
-  assert.match((await act(seen, dead)).text, /^Not done, because the page has changed around 80, 120 since/);
+  assert.match((await act(seen, dead)).text, /^Not done, because the page has changed around 80, 120 or beside it since/);
   await browser.evaluate('dead.textContent = "Dead"');
 
   seen = await look();
@@ -311,8 +322,46 @@ test('an action asks first, in words the person can judge, and is checked again 
   const [again] = await asked(permissions);
   await browser.evaluate("draw('#00c', 'Sell')");
   permissions.answer(again!.id, 'Allow');
-  assert.match((await second).text, /^Not done, because the page has changed around 360, 220 since/);
+  assert.match((await second).text, /^Not done, because the page has changed around 360, 220 or beside it since/);
   assert.deepEqual(hits, []);
+});
+
+test('what a target belongs to counts too: its row, its price, and the field inside a frame', real, async (t) => {
+  const { open, act, look, browser, hits } = await desk(t);
+  const top: Action = { type: 'click', x: 1150, y: 20 };
+  const inbox = await open('/inbox');
+  await browser.evaluate("names.unshift('Contract'); draw()");
+  assert.match((await act(inbox, top)).text, /^Not done, because the page has changed around 1150, 20/);
+  assert.deepEqual(hits, [], 'the row that moved up is not deleted');
+  assert.equal((await act(await look(), top)).isError, false);
+  assert.deepEqual(hits, ['Contract']);
+
+  let seen = await open('/form');
+  await browser.evaluate("price.textContent = '€1,000'");
+  assert.match((await act(seen, { type: 'click', x: 700, y: 330 })).text, /^Not done/, 'a comma for a full stop is a change');
+  const field = (id: string) => `document.querySelector('iframe').contentDocument.getElementById('${id}')`;
+  seen = await act(await look(), { type: 'click', x: 60, y: 40 });
+  await browser.evaluate(`${field('two')}.focus()`);
+  assert.match((await act(seen, { type: 'type', text: 'hello' })).text, /^Not done, because the keyboard types into something else now/);
+  seen = await act(await look(), { type: 'type', text: 'hello' });
+  assert.equal(seen.isError, false, seen.text);
+  assert.deepEqual(await browser.evaluate(`[${field('one')}.value, ${field('two')}.value]`), ['', 'hello']);
+});
+
+test('a batch ends when the user takes over, even if they hand back before it goes on', real, async (t) => {
+  const { open, act, browser, hits } = await desk(t);
+  const seen = await open('/canvas');
+  setTimeout(() => { browser.take(); browser.giveBack(); }, 900);
+  const over = await act(seen, { type: 'wait', seconds: 2 }, { type: 'click', x: 360, y: 220 });
+  assert.equal(over.isError, true);
+  assert.match(over.text, /^Stopped after 1 of 2 actions .*because the user took control.*Look again before you go on\.$/s);
+  assert.deepEqual(hits, []);
+
+  const field = await act(await open('/desk'), { type: 'click', x: 100, y: 40 });
+  await browser.evaluate('field.oninput = () => { const start = performance.now(); while (performance.now() - start < 5); }');
+  setTimeout(() => browser.take(), 1500);
+  const typed = await act(field, { type: 'type', text: 'x'.repeat(4000) });
+  assert.match(typed.text, /during action 1 \(Type 4000 characters\), which may have taken effect in part/);
 });
 
 test('sight follows the tab the browser add-on goes to', real, async (t) => {

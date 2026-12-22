@@ -38,7 +38,7 @@ Last updated 2026-12-22. The design and its reasons are in [ARCHITECTURE.md](ARC
 | Goals: done only when tool results prove every requirement and a separate reviewer agrees | Built. Tested with scripted models only |
 | Two-step sign-in can be turned off, and on again, by a command on the server | Built and tested |
 
-150 tests run in a container with the same privileges as production, with the real Chromium.
+152 tests run in a container with the same privileges as production, with the real Chromium.
 
 ## Checked on a live server
 
@@ -108,6 +108,11 @@ Earlier, with the first version: a server reboot, a frozen process, and a backup
 - **Passkeys on a real phone or security key.** Only a software authenticator and Chromium's virtual one were used.
 - **Whatever a real model has to decide.** No model was used in the last two rounds, at the user's request. How well one aims a click from a picture, writes a goal's requirements or judges their proof is unknown. Whether a real model follows the rules for Approve for me, saves a useful workflow, hands work to another bot well, or calls the CAPTCHA tool at the right time is untested. The tests check the plumbing with scripted models.
 - **Pictures with the vendors' own services.** The formats were checked against stand-ins only.
+
+## Known limits
+
+- **An alert that a page opens by itself, some time after an action.** Without the browser add-on, the bot cannot see or clear it, and the live view stands still. Take control and open another address. With the add-on on, the bot clears it.
+- **Sight compares the row of a target, not the whole page.** See Sight in ARCHITECTURE.md.
 
 ## Next
 

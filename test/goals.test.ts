@@ -136,7 +136,7 @@ test('a reviewer that fails, rambles or is unclear leaves the goal open, and the
 });
 
 test('work done during the review is work the reviewer did not see, so nothing is decided', async () => {
-  const system = await chatWith([]);
+  const system = await chatWith([], { tools: [{ ...broken, name: 'delegate' }] });
   const { store, agent, id, close } = system;
   await run(system, id, 'goal_set', PAGE);
   made(store, id, 'look', 'shell', { text: '200 OK' });
@@ -149,6 +149,9 @@ test('work done during the review is work the reviewer did not see, so nothing i
   assert.ok(late.isError);
   assert.match(late.text, /did more while this was being checked[^]*2\. shell: during-shell/);
   assert.deepEqual(states(store, id), ['open', 'open', 'open']);
+
+  during = 'delegate';
+  assert.ok((await run(system, id, 'goal_check', claim([1], [1]))).isError, 'someone else may have done anything');
 
   during = 'echo';
   assert.ok(!(await run(system, id, 'goal_check', claim([1], [1]))).isError, 'only looking changes nothing');

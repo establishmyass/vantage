@@ -78,6 +78,17 @@ test('a chat from before pictures goes on, and one with pictures goes on with a 
   await agent.idle(session.id);
   assert.equal(model.requests.length, 5, 'it is asked with the pictures only once');
   model.close();
+
+  const picky = await fakeModel('anthropic', [shoot, { status: 400 }, { text: 'One was bad.' }, shoot, { text: 'I see.' }]);
+  const { id: shared } = connect(picky, 'anthropic');
+  for (const said of ['One was bad.', 'I see.']) {
+    const chat = store.createSession(shared, 'test-model');
+    agent.send(chat.id, 'Look');
+    await agent.idle(chat.id);
+    assert.equal(texts(store, chat.id).at(-1), `assistant: ${said}`);
+  }
+  assert.ok(JSON.stringify(picky.requests.at(-1)).includes(SMALL.data), 'a picture refused in one chat does not blind the model in another');
+  picky.close();
   await close();
 });
 
@@ -85,8 +96,9 @@ test('a picture no model would take is left out, and the text says why', async (
   const jpeg = Buffer.from('ffd8ffe000104a46494600010100000100010000ffc0001108001000200301220002110103110100', 'hex').toString('base64');
   const cases: [Picture[], RegExp, string[]][] = [
     [[{ mediaType: 'image/png', data: jpeg }], /^Snap\.$/, ['image/jpeg']],
-    [[{ mediaType: 'image/png', data: btoa('<svg/>') }, SMALL], /left out: it is not a PNG, JPEG, GIF or WebP\.\]$/, ['image/png']],
+    [[{ mediaType: 'image/png', data: btoa('<svg/>') }, SMALL], /left out: it is not a whole PNG, JPEG, GIF or WebP\.\]$/, ['image/png']],
     [[{ mediaType: 'image/png', data: png(3001, 1) }], /left out: at 3001 by 1 pixels it is too large\.\]$/, []],
+    [[{ mediaType: 'image/png', data: Buffer.from(SMALL.data, 'base64').subarray(0, 40).toString('base64') }], /left out: it is not a whole PNG/, []],
     [[heavy(5_000_100)], /left out: its file is too large\.\]$/, []],
     [[heavy(4_900_000), heavy(4_900_000), SMALL], /^Snap\.\n\[A picture was left out: too many came at once\.\]$/, ['image/png', 'image/png']],
   ];
