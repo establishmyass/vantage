@@ -1,7 +1,7 @@
 FROM docker.io/library/node:26-trixie-slim AS base
 # The tools the agent's shell can count on. tini reaps background processes the agent leaves behind.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl git jq procps python3 ripgrep tini \
+ && apt-get install -y --no-install-recommends ca-certificates curl file git jq poppler-utils procps python3 ripgrep tini \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --gid 2000 work \
  && useradd --uid 2001 --gid 2000 --no-create-home --home-dir /data/home/agent --shell /bin/bash agent \

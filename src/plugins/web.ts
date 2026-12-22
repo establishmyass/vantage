@@ -1,5 +1,6 @@
 import { lookup } from 'node:dns/promises';
 import { BlockList, isIP } from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Readability } from '@mozilla/readability';
 import { parseHTML } from 'linkedom';
 import TurndownService from 'turndown';
@@ -15,35 +16,55 @@ const TIMEOUT_MS = 30_000;
 const MAX_BYTES = 5_000_000;
 const DEFAULT_CHARACTERS = 20_000;
 
-/** Bing sends every result through a redirect. The real address rides along in `u`, base64url after "a1". */
-function unwrapBing(href: string): string {
-  const url = URL.parse(href);
-  const wrapped = url?.hostname.endsWith('bing.com') ? url.searchParams.get('u') : null;
-  if (!wrapped?.startsWith('a1')) return href;
-  const real = Buffer.from(wrapped.slice(2), 'base64url').toString();
-  return URL.canParse(real) ? real : href;
+/** DuckDuckGo sends results through a redirect. The real address rides along in `uddg`. */
+function unwrapDuck(href: string): string {
+  const url = URL.parse(href, 'https://duckduckgo.com');
+  const real = url?.hostname.endsWith('duckduckgo.com') ? url.searchParams.get('uddg') : null;
+  return real && URL.canParse(real) ? real : href;
 }
 
-export function parseBing(html: string): SearchResult[] {
+export function parseDuck(html: string): SearchResult[] {
   const { document } = parseHTML(html);
-  return [...document.querySelectorAll('li.b_algo')].flatMap((item) => {
-    const link = item.querySelector('h2 a');
+  return [...document.querySelectorAll('.result:not(.result--ad)')].flatMap((item) => {
+    const link = item.querySelector('a.result__a');
     const href = link?.getAttribute('href');
     if (!link || !href) return [];
-    const caption = item.querySelector('.b_caption p');
-    caption?.querySelectorAll('a').forEach((more: { remove(): void }) => more.remove());
-    return [{ title: link.textContent.trim(), url: unwrapBing(href), snippet: (caption?.textContent ?? '').replace(/\s+/g, ' ').trim() }];
+    return [{ title: link.textContent.trim(), url: unwrapDuck(href), snippet: (item.querySelector('.result__snippet')?.textContent ?? '').replace(/\s+/g, ' ').trim() }];
   });
 }
 
-async function searchBing(query: string, count: number, signal: AbortSignal): Promise<SearchResult[]> {
-  const url = `https://www.bing.com/search?${new URLSearchParams({ q: query, count: String(count), setlang: 'en' })}`;
-  const response = await fetch(url, { headers: { 'user-agent': BROWSER, 'accept-language': 'en-US,en;q=0.9' }, signal });
-  if (!response.ok) throw new Error(`Bing answered ${response.status}.`);
-  const results = parseBing(await response.text());
-  // shortcut: keyless search reads Bing's page, which can change or turn a server away; a Brave key is the steady path.
-  if (!results.length) throw new Error('The search page came back without results, which usually means it turned this server away. A Brave Search key, under Settings, Tools, makes search reliable.');
-  return results.slice(0, count);
+/** Asked in quick succession, DuckDuckGo turns a server away. So searches wait for each other, with a pause between them. */
+export const PACE = { gapMs: 3000, restMs: 15_000 };
+let turn: Promise<void> = Promise.resolve();
+
+async function inTurn<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
+  const before = turn;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  turn = promise;
+  await before;
+  try {
+    signal.throwIfAborted();
+    return await work();
+  } finally {
+    setTimeout(resolve, signal.aborted ? 0 : PACE.gapMs);
+  }
+}
+
+// shortcut: keyless search reads a results page, which can change or turn a server away; a Brave key is the steady path.
+async function searchDuck(query: string, count: number, signal: AbortSignal): Promise<SearchResult[]> {
+  const url = `https://html.duckduckgo.com/html/?${new URLSearchParams({ q: query })}`;
+  return inTurn(signal, async () => {
+    for (let tries = 0; ; tries++) {
+      const response = await fetch(url, { headers: { 'user-agent': BROWSER, 'accept-language': 'en-US,en;q=0.9' }, signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) });
+      // It answers 202 with a puzzle for people when it wants a pause. That is respected, not solved.
+      const page = await response.text();
+      const results = response.status === 200 ? parseDuck(page) : [];
+      if (results.length) return results.slice(0, count);
+      if (response.status === 200 && /class="[^"]*no-results/.test(page)) return [];
+      if (tries) throw new Error('The search page is turning this server away for now. Go on with addresses you know, or try again in a few minutes. Do not work around it through other search sites. For the user: a Brave Search key, under Settings, Tools, makes search dependable.');
+      await sleep(PACE.restMs, undefined, { signal });
+    }
+  });
 }
 
 async function searchBrave(query: string, count: number, key: string, signal: AbortSignal): Promise<SearchResult[]> {
@@ -133,7 +154,7 @@ export async function fetchPage(address: string, signal: AbortSignal, privateToo
   const type = response.headers.get('content-type') ?? '';
   if (!/html|text|json|xml|javascript/.test(type) && type) {
     await response.body?.cancel();
-    throw new Error(`This is a ${type.split(';')[0]} file, which is not shown as text. Download it with the shell (curl -o) to work with it.`);
+    throw new Error(`This is a ${type.split(';')[0]} file, which is not shown as text. Download it with the shell (curl -o) to work with it.${type.includes('pdf') ? ' Then read it with pdftotext -layout.' : ''}`);
   }
   const body = await readBody(response);
   if (!/html/.test(type) && !/^\s*<(!doctype html|html)/i.test(body)) return { title: '', url: url.href, text: body };
@@ -159,8 +180,7 @@ export const web: Plugin = {
         },
         async run({ query, count = 8 }: { query: string; count?: number }, { signal }) {
           const key = braveKey(store);
-          const within = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]);
-          const results = key ? await searchBrave(query, count, key, within) : await searchBing(query, count, within);
+          const results = key ? await searchBrave(query, count, key, AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)])) : await searchDuck(query, count, signal);
           if (!results.length) return 'No results.';
           return results.map((result, index) => `${index + 1}. ${result.title}\n   ${result.url}${result.snippet ? `\n   ${result.snippet}` : ''}`).join('\n');
         },

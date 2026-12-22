@@ -164,7 +164,7 @@ ufw delete allow 80/tcp && ufw delete allow 443/tcp && ufw delete allow 443/udp 
 
 Under Settings, Tools.
 
-- **Web search** works without a key by reading Bing's results page, which can turn a server away. A [Brave Search API](https://brave.com/search/api/) key makes it dependable. Pages come back as Markdown. Addresses on the server itself and its private network are refused, so a web page cannot point the bot at them.
+- **Web search** works without a key by reading DuckDuckGo's results page, at most one search every three seconds. It can still turn a server away. A [Brave Search API](https://brave.com/search/api/) key makes it dependable. Pages come back as Markdown. Addresses on the server itself and its private network are refused, so a web page cannot point the bot at them.
 - **Email**: one mailbox over IMAP and SMTP. Reading and searching run freely. Sending, moving and marking mail ask first unless the chat has full access. Many providers want an app password here.
 - **Add-ons**, each a form instead of JSON:
   - **Browser**: [Playwright MCP](https://github.com/microsoft/playwright-mcp), joined to one Chromium that keeps its logins between tasks. The Browser button shows it live. Take control to click, type or sign in, then hand it back. While you hold it, the bot waits. It signs in by itself with your secrets, and hands the browser to you for a passkey, a code that only reaches your phone, or a CAPTCHA it cannot solve.

@@ -9,7 +9,7 @@ import { Notifier, notifyTool } from '../src/notify.ts';
 import { checkAccount, email } from '../src/plugins/email.ts';
 import { parseMcpConfig } from '../src/plugins/mcp.ts';
 import { deleteSkill, listSkills, loadSkills, parseSkill, skills } from '../src/plugins/skills.ts';
-import { fetchPage, parseBing, web } from '../src/plugins/web.ts';
+import { fetchPage, PACE, parseDuck, web } from '../src/plugins/web.ts';
 import { fileSize, pictureType, readWorkspaceFile, saveUpload, workspacePath } from '../src/files.ts';
 import { launch, prepareFolders, run, USERS } from '../src/sandbox.ts';
 import { saveVoice, transcribe, voiceView } from '../src/voice.ts';
@@ -37,35 +37,57 @@ async function withFetch<T>(respond: (url: string, init?: RequestInit) => Respon
   }
 }
 
-test('search results come out of Bing’s page with their real addresses', () => {
-  const target = 'https://example.com/pricing?plan=pro';
-  const wrapped = `https://www.bing.com/ck/a?!&amp;&amp;p=abc&amp;u=a1${Buffer.from(target).toString('base64url')}&amp;ntb=1`;
-  const page = `<ol id="b_results">
-    <li class="b_algo"><h2><a href="${wrapped}">Pricing <strong>Pro</strong></a></h2><div class="b_caption"><p>Plans start
-      at $19. <a href="#">More</a></p></div></li>
-    <li class="b_ad"><h2><a href="https://ad.example/">An ad</a></h2></li>
-    <li class="b_algo"><h2><a href="https://direct.example/">Direct</a></h2></li>
-  </ol>`;
-  assert.deepEqual(parseBing(page), [
+test('search results come out of DuckDuckGo’s page with their real addresses and without ads', () => {
+  const target = 'https://example.com/pricing?plan=pro&x=1';
+  assert.deepEqual(parseDuck(`
+    <div class="result results_links result--ad"><h2><a class="result__a" href="https://ad.example/">An ad</a></h2></div>
+    <div class="result results_links"><h2><a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent(target)}&amp;rut=1"> Pricing <b>Pro</b></a></h2><a class="result__snippet">Plans  start at <b>$19</b>.</a></div>
+    <div class="result"><h2><a class="result__a" href="https://direct.example/">Direct</a></h2></div>`), [
     { title: 'Pricing Pro', url: target, snippet: 'Plans start at $19.' },
     { title: 'Direct', url: 'https://direct.example/', snippet: '' },
   ]);
 });
 
-test('search uses a Brave key when there is one, and Bing’s page when not', async () => {
+test('without a key, searches wait their turn, rest when turned away, and never pass junk off as results', async () => {
+  const { host, close } = await kernel({ plugins: [web] });
+  const usual = { ...PACE };
+  Object.assign(PACE, { gapMs: 60, restMs: 90 });
+  const at: number[] = [];
+  const search = (query: string) => host.run(call('web_search', { query }), context());
+  const answers = [
+    () => new Response('<div class="result"><a class="result__a" href="https://a.example/">A</a></div>'),
+    () => new Response('<form>Select all squares containing a duck</form>', { status: 202 }),
+    () => new Response('<div class="result"><a class="result__a" href="https://b.example/">B</a></div>'),
+    () => new Response('<div class="result"><div class="no-results">Nothing</div></div>'),
+    () => new Response('puzzle', { status: 202 }), () => new Response('puzzle', { status: 202 }),
+  ];
+  await withFetch(() => { at.push(Date.now()); return answers.shift()!(); }, async () => {
+    const [a, b, none] = await Promise.all([search('a'), search('b'), search('c')]);
+    assert.deepEqual([a!.text, b!.text, none!.text], ['1. A\n   https://a.example/', '1. B\n   https://b.example/', 'No results.']);
+    const refused = await search('d');
+    assert.ok(refused.isError);
+    assert.match(refused.text, /turning this server away/);
+  });
+  const waits = at.slice(1).map((time, index) => time - at[index]!);
+  assert.ok(waits[0]! >= 55 && waits[1]! >= 85 && waits[2]! >= 55, `they were paced: ${waits.join(', ')}`);
+  Object.assign(PACE, usual);
+  await close();
+});
+
+test('search uses a Brave key when there is one, and DuckDuckGo’s page when not', async () => {
   const { host, store, close } = await kernel({ plugins: [web] });
   const asked: { url: string; key?: string }[] = [];
   await withFetch((url, init) => {
     asked.push({ url, key: (init?.headers as Record<string, string>)['x-subscription-token'] });
     return url.includes('brave.com')
       ? Response.json({ web: { results: [{ title: '<strong>Ask</strong> &amp; answer', url: 'https://a.example/', description: 'From Brave' }] } })
-      : new Response('<li class="b_algo"><h2><a href="https://b.example/">From Bing</a></h2></li>');
+      : new Response('<div class="result"><a class="result__a" href="https://b.example/">From the page</a></div>');
   }, async () => {
-    assert.equal((await host.run(call('web_search', { query: 'pricing' }), context())).text, '1. From Bing\n   https://b.example/');
+    assert.equal((await host.run(call('web_search', { query: 'pricing' }), context())).text, '1. From the page\n   https://b.example/');
     store.setSecret('brave_search', 'brave-key');
     assert.equal((await host.run(call('web_search', { query: 'pricing', count: 3 }), context())).text, '1. Ask & answer\n   https://a.example/\n   From Brave');
   });
-  assert.match(asked[0]!.url, /^https:\/\/www\.bing\.com\/search\?q=pricing/);
+  assert.match(asked[0]!.url, /^https:\/\/html\.duckduckgo\.com\/html\/\?q=pricing/);
   assert.equal(asked[1]!.key, 'brave-key');
   assert.match(asked[1]!.url, /count=3/);
   await close();
@@ -93,7 +115,7 @@ test('a page reads as Markdown with links that work, and other text as it is', a
   assert.match(page.text, /\[image: Price chart\]/);
   assert.doesNotMatch(page.text, /steal|<p>/);
   assert.equal((await fetchPage(`${site.base}/data.json`, signal, true)).text, '{"price":24}');
-  await assert.rejects(fetchPage(`${site.base}/report.pdf`, signal, true), /application\/pdf file/);
+  await assert.rejects(fetchPage(`${site.base}/report.pdf`, signal, true), /application\/pdf file.*pdftotext/);
   await assert.rejects(fetchPage(`${site.base}/guarded`, signal, true), /turned this request away \(429\).*browser add-on/);
   site.close();
 });

@@ -1769,7 +1769,7 @@ async function toolsPane() {
 
   const brave = tools.search.brave;
   const search = block('search', 'Web search', brave ? 'Brave' : 'Keyless', true,
-    el('p', { textContent: 'The bot searches the web and reads pages as text. Without a key it reads Bing’s results page, which can turn a server away. A Brave Search API key makes search dependable.' }),
+    el('p', { textContent: 'The bot searches the web and reads pages as text. Without a key it reads DuckDuckGo’s results page, slowly, and that can turn a server away. A Brave Search API key makes search dependable.' }),
     form('search', [input('key', 'Brave Search API key', { type: 'password', required: !brave, placeholder: brave ? saved : '' })], 'Save',
       async ({ key }) => {
         if (key) await api('PUT', '/tools/search', { key });
