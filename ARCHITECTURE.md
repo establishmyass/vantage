@@ -54,6 +54,10 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/notify.ts` | Alerts by email, webhook and text message, and the bot's own `notify_user`. |
 | `src/addons.ts` | Ready-made MCP servers (browser, Linear, Notion, Sentry, Vercel, Supabase, trading, payments, GitHub), set up with a form. |
 | `src/browser.ts` | The one Chromium: starts it, streams its screen, passes the user's input, decides who holds it, and lets the browser add-on in. |
+| `src/screen.ts` | The bot's sight of that browser, and mouse and keyboard tied to what it saw. |
+| `src/keys.ts` | Turns text and key names into the key events Chromium expects. |
+| `src/png.ts` | Reads and writes PNG pictures, enlarges a part, and finds what differs between two. |
+| `src/pictures.ts` | Which pictures from tools a model can be shown, and how many fit in a chat. |
 | `src/websocket.ts` | The server end of a WebSocket, small enough to read, for local programs that speak one. |
 | `src/captcha.ts` | CAPTCHAs on the browser's page, answered by 2Captcha, CapSolver or Anti-Captcha. |
 | `src/surface.ts` | What every chat app shares: one chat and `/new`, typing, replies and files, cards with buttons, pairing, alerts. |
@@ -118,7 +122,7 @@ Two things do not ask. Tools marked `safe` only touch Vantage's own notes, sched
 
 **Rules for Approve for me.** The user can write up to 20 rules of each kind, in their own words: what may go ahead without asking, and what must always be asked first. The reviewer reads them before its own guidance. When both kinds fit an action, asking first wins. Rules steer a model, so they are advice it follows, not a lock.
 
-**Guards.** A plugin can turn a tool call away before the permission check, with a reason the model reads. The browser uses one: while the user holds it, the bot's browser tools are refused, and the bot hears when it comes back.
+**Guards.** A plugin can turn a tool call away before the permission check, with a reason the model reads. The browser uses one: while the user holds it, the bot's browser tools, sight included, are refused, and the bot hears when it comes back.
 
 **Secrets.** A tool input names a secret as `{{secret:NAME}}`. The person approving the call sees the name. The value goes in only as the tool runs, and in the result the value, URL-encoded or in base64, turns back into the name. So the model never reads it, and neither does the reviewer. A secret that holds an authenticator key, in base32 or as an `otpauth://` address with its digits, period and algorithm, also works as `{{totp:NAME}}`: the current code goes in, and it is masked in results for five minutes, by which time it no longer works.
 
@@ -135,6 +139,8 @@ There is no limit on steps, time or tokens unless you set one. What usually ends
 | A plan that is used up | Another model, or a wait until the reset. |
 | A model repeating itself | After the same calls with the same results three times it is told. After six, the run pauses and asks you. Repeats with something new in between do not count. |
 | An agent that crashes | Started again in the same conversation. After five crashes in a row without progress, the chat stops with the reason. |
+| Pictures that would outgrow a request | The chat is summarised at 80 pictures or 18 MB of them, however few tokens they are. |
+| A model that cannot see | A request that fails with pictures and works without them shows it. From then on that model gets words in their place. |
 | A restart | Described under Crash safety. |
 
 Limits you set pause the run and ask. They do not end it.
@@ -147,6 +153,7 @@ Current Claude models sign their reasoning and tie it to the conversation that p
 - Anything that changes, such as the time or recalled memories, is added to the newest user message and then never touched.
 - An agent keeps its own copy of a conversation. When a chat moves between an agent and another model, the newcomer gets the history as a transcript, with tool results marked as information.
 - A vendor's own reply is kept byte for byte, and goes back only to the connection that produced it. After a switch, the new vendor gets the plain text and tool results.
+- Pictures from tools stay in the history like everything else. Their bytes lie in a table of their own, so a long chat opens quickly, and the app loads a picture when its step is opened.
 - When a chat nears its token limit, the model writes a summary and the next request starts a new window from it. The full transcript stays visible in the app.
 
 ## Crash safety
@@ -178,7 +185,7 @@ The built-in plugins, beyond the loop's own tools:
 | `routines` | `routine_create`, `routine_list`, `routine_update`, `routine_delete` | No. A routine only puts a prompt in the chat it belongs to, or starts a workflow, and each run asks like any other |
 | `workflows` | `workflow_save`, `workflow_list`, `workflow_run` | Each step asks for itself, like any call |
 | `secrets` | `secret_request`, `secret_list` | No. A request shows a masked field, and the bot learns only that it was saved |
-| `computer` | `browser_handoff` | No. It gives the browser to the user and waits |
+| `computer` | `screen_look`, `screen_act`, `browser_handoff` | Only `screen_act`. The others look, or give the browser to the user and wait |
 | `captcha` | `browser_captcha` | Yes. It spends money at the solving service and acts on a site |
 | `telegram`, `slack`, `discord` | None. They carry a chat to the app and back | |
 | `bots` | `bot_ask` | No. The task runs in a chat of the other bot, which asks like any other chat and is never freer than the one that asked |
@@ -192,6 +199,16 @@ The built-in plugins, beyond the loop's own tools:
 **Workflows.** `workflow_save` names tool calls by their ids, and Vantage copies their input from the stored transcript, so nothing is retyped and nothing is made up. Only calls that succeeded and that used one of Vantage's own tools can be steps. Each literal value the bot names becomes `{{param}}` everywhere it appears, longest first. `{{secret:NAME}}` is left as it is, and a secret's value typed out in a call is saved as its name. `workflow_run` fills in the arguments and hands each step to `PluginHost.run`, so it passes the same guards and the same `Permissions.allow` as any call, with "Workflow" as the one asking. Steps wait for each other however long they take, and the first failure ends the run. A routine that runs a workflow puts it in `workflow_queue` in the same transaction that records the run, and the plugin starts it within a second. Its chat is not woken unless a step fails. Then the chat gets what happened, apart from the routine's own words as with a webhook's body, and the user gets an alert. A run cut off by a restart is reported the same way, never run again, since some of its steps may have taken effect.
 
 **The browser.** One Chromium runs as a user of its own, with a profile in that user's home, so logins last and no MCP server can read them. A profile left in the MCP user's home by an older release moves there on the first start, with its owner changed file by file, since the kernel may change owners but not read other users' folders. It opens no port. It speaks DevTools over a pipe that only the kernel holds, and the kernel lets the browser add-on in at a WebSocket address of its own: the loopback, a random port, and a random 256-bit path. The address reaches the add-on in its environment, which other users cannot read, and never in its arguments, which they can. So the shell can find the port but cannot get in, and nothing drives the browser past the guard that pauses the bot while the user holds it. Each connection works in a session of its own on the browser, so its commands, sessions and events never mix with the kernel's, and when it leaves, what it set up goes with it. While the user holds the browser, the kernel also turns away the add-on's typing, clicks and page loads. Another MCP server can join the same browser by naming `{{browser}}` as a value in its `env`. The app's view is a screencast of JPEG frames over server-sent events. Clicks, scrolls and keys go back as DevTools input events, and only while the user holds the browser. Chromium is closed over DevTools before it is killed, so its cookies reach the disk, and it starts again on the next call after a crash.
+
+**Sight.** The browser add-on reads a page as text, which is quick and enough for most pages. For a canvas, a chart, a map or a control that ignores the add-on, the bot looks. `screen_look` returns a picture of the tab in front with an id. `screen_act` takes that id, a reason in plain words, and up to 20 actions: click, move, drag, scroll, type, press keys, wait, and open an address. The person asked to allow it reads the reason and every action, not JSON.
+
+An action holds only for the picture it was decided on. Before anything happens, Vantage takes a new picture and compares: the same tab, address, size and scroll position, the same pixels around every target, and for typing the same field in focus. If something differs, nothing is done, and the bot gets the reason with a fresh picture. A blinking text cursor and what lights up under the pointer do not count. Afterwards Vantage waits until the page stands still, returns a new picture, and says what changed, or that nothing visible did. A batch stops where an action fails, the page moves to another address, another tab comes to the front or the user takes over, and the bot hears which actions ran. Nothing is ever repeated by itself. A question from the page, such as "Are you sure?", is answered with Cancel unless the bot said otherwise beforehand.
+
+`screen_look` can also enlarge a part of a picture it already gave. That uses the pixels kept in memory, so the page is not touched, and coordinates always mean the first picture's pixels. The last six pictures are kept this way. A look that shows nothing new returns the same picture with the same id, so a bot going in circles is still noticed.
+
+Tying actions to an observed state, checking them against fresh pixels, looking closer without a new capture and keeping history append-only come from [NVIDIA NOCA](https://github.com/NVIDIA/NOCA) (Apache 2.0), an agent for whole desktops. The code here is Vantage's own.
+
+**Pictures from tools.** Any tool can return pictures with its text, MCP servers included. Anthropic and the Responses API take them inside the tool's result. Chat Completions takes only text there, so they follow in a message that says they come from the tool. Agents get them over the bridge. A picture over 5 MB or 3,000 pixels on a side, or of a kind models do not take, is left out, and the text says so, because one a vendor turns down would block the chat for good.
 
 **CAPTCHAs.** `browser_captcha` finds the site key on the bot's page over DevTools: a `data-sitekey` attribute, the address of the widget's frame, or the `render=` key of reCAPTCHA v3. It sends the key and the page's address to the service the user picked, through the createTask and getTaskResult JSON API the three share, and asks every five seconds for up to three minutes. The answer goes into `g-recaptcha-response` or `cf-turnstile-response`, and the widget's callback runs, named by `data-callback` or found in reCAPTCHA's own settings. For v3 the page's next `grecaptcha.execute` returns it. The service's key is sealed in the vault. Without a service, or when it fails, the tool says so and the bot hands the browser over.
 
@@ -237,6 +254,11 @@ The agent does have open internet access and can use whatever you put in its wor
 - **Memory search matches words, not meaning.** Embeddings are the next step once there are enough notes for that to matter.
 - **Schedules are intervals**, not calendar rules. A daily task drifts by an hour when the clocks change.
 - **On a phone the browser shows at desktop width.** It scrolls sideways.
+- **No real model has used sight yet.** It is tested with scripted ones in a real Chromium. How well a model aims is still to be seen.
+- **Secrets are masked in text, not in pictures.** One typed into a field that shows its text can be read in the next picture.
+- **Pictures stay in the database until their chat is deleted.** A look usually takes less than half a megabyte.
+- **On a page that never stands still, the moving parts are not compared.** A click on a playing video goes through whatever it shows by then.
+- **Sight needs the browser add-on to switch tabs.** It follows the tab in front, and cannot choose another by itself.
 - **Some CAPTCHAs still go to the user.** hCaptcha, which none of the three services lists any more, reCAPTCHA Enterprise, Cloudflare's full-page check, and widgets inside another site's frame. reCAPTCHA v3 is solved without the page's action name and at a score of 0.7, which a strict site may turn down.
 - **Sign-in codes are time-based only.** Counter-based (HOTP) keys and Steam's codes do not work.
 - **Apps without Dynamic Client Registration cannot sign in yet**, Asana and Atlassian among them. A token in the Authorization header still works for apps that take one.

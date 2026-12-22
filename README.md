@@ -11,6 +11,7 @@ A personal AI agent that runs around the clock on your own server. You talk to i
 - **Routines.** Standing work that starts on a schedule, when a web page changes, when mail arrives, or when another service calls its address. Quiet checks cost no model call.
 - **Workflows.** A chore the bot did once runs again without a model: the same steps every time, at no cost, by hand or from a routine.
 - **A browser you can watch.** One Chromium that keeps its logins. The bot signs in with your saved passwords and authenticator codes, and gets past CAPTCHAs through a solving service if you set one up. Take over for a passkey or a code sent to your phone, and hand it back.
+- **It sees the page.** Where text is not enough, such as a map, a chart or a drawn button, the bot looks at a picture and uses the mouse and keyboard. If the page has changed since it looked, nothing is clicked. Open a step to see what it saw and where it clicked.
 - **Your apps.** Linear, Notion, Sentry, Vercel, Supabase or any MCP server, with a Sign in button for apps that ask. Web search and reading, one mailbox, GitHub, Stripe, and stock trading through Alpaca (play money until you switch).
 - **From anywhere.** The web app installs on a phone. Telegram, Slack and Discord work like the app, with buttons for every question. Speak instead of typing, in any of them, and hear the answer.
 - **Files and secrets.** Attach files and pictures, and download what the bot makes. It uses passwords and keys without seeing them.
@@ -161,6 +162,8 @@ Under Settings, Tools.
 - **Email**: one mailbox over IMAP and SMTP. Reading and searching run freely. Sending, moving and marking mail ask first unless the chat has full access. Many providers want an app password here.
 - **Add-ons**, each a form instead of JSON:
   - **Browser**: [Playwright MCP](https://github.com/microsoft/playwright-mcp), joined to one Chromium that keeps its logins between tasks. The Browser button shows it live. Take control to click, type or sign in, then hand it back. While you hold it, the bot waits. It signs in by itself with your secrets, and hands the browser to you for a passkey, a code that only reaches your phone, or a CAPTCHA it cannot solve.
+
+    The bot can also look at the page as a picture and act on it with the mouse and keyboard, with or without this add-on. Looking never asks. Acting asks first unless the chat has full access, and the question lists every click and every word. This needs a model that takes pictures. Others go on with text. The method follows [NVIDIA NOCA](https://github.com/NVIDIA/NOCA).
   - **Linear, Notion, Sentry, Vercel and Supabase**, through each maker's own MCP server. Press Sign in, approve Vantage on the app's page, and it connects. Add any other app by its `https://` address under Other apps. A few apps want Vantage registered with them first: register it there as an OAuth app, with `https://<your address>/connectors/callback` as its return address, and fill in the client ID and secret it gives you.
   - **Stock trading**: [Alpaca's MCP server](https://github.com/alpacahq/alpaca-mcp-server). It trades with play money. To trade real money, set `ALPACA_PAPER_TRADE` to `false` in the MCP configuration, knowing what that means.
   - **Payments**: [Stripe's MCP server](https://docs.stripe.com/mcp), with a restricted key.
