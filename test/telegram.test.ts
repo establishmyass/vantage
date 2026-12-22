@@ -9,6 +9,7 @@ import { prepareFolders } from '../src/sandbox.ts';
 import { telegram, telegramHtml } from '../src/telegram.ts';
 import { fakeModel, fakeSpeech, kernel, openStore, tempDir } from './support.ts';
 
+const isolated = process.getuid?.() === 0 ? {} : { skip: 'needs to start as root, as it does in the container' };
 const TOKEN = '123456789:AAHtestTOKENtestTOKENtestTOKENtest';
 const OWNER = 42;
 const STRANGER = 999;
@@ -55,7 +56,7 @@ const until = async (check: () => unknown, what: string) => {
   throw new Error(`Timed out waiting for ${what}`);
 };
 
-test('the bot answers in Telegram, but only to the account that paired, with cards to tap and files both ways', { timeout: 60_000 }, async () => {
+test('the bot answers in Telegram, but only to the account that paired, with cards to tap and files both ways', { ...isolated, timeout: 60_000 }, async () => {
   const tg = await fakeTelegram();
   const dataDir = tempDir();
   chmodSync(dataDir, 0o755);

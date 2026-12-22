@@ -9,6 +9,7 @@ import { prepareFolders } from '../src/sandbox.ts';
 import { slack, slackSetup } from '../src/slack.ts';
 import { acceptWebSockets, fakeModel, kernel, openStore, tempDir, texts } from './support.ts';
 
+const isolated = process.getuid?.() === 0 ? {} : { skip: 'needs to start as root, as it does in the container' };
 const APP_TOKEN = 'xapp-1-A0TEST-1-apptoken';
 const BOT_TOKEN = 'xoxb-1-1-bottoken';
 const OWNER = 'U0OWNER';
@@ -74,7 +75,7 @@ const until = async <T>(check: () => T, what: string): Promise<NonNullable<T>> =
   throw new Error(`Timed out waiting for ${what}`);
 };
 
-test('the bot answers in Slack, but only to the account that paired, with cards to tap and files both ways', { timeout: 60_000 }, async () => {
+test('the bot answers in Slack, but only to the account that paired, with cards to tap and files both ways', { ...isolated, timeout: 60_000 }, async () => {
   const sl = await fakeSlack();
   const dataDir = tempDir();
   chmodSync(dataDir, 0o755);

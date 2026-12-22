@@ -99,6 +99,11 @@ export type Session = {
   updatedAt: number;
 };
 
+/** One thing that has to be true before a job counts as done. `calls` are the ids of the tool calls that proved it. */
+export type Requirement = { number: number; text: string; state: 'open' | 'met' | 'unmet'; reason: string; calls: string[] };
+/** A job the bot took on. `note` is the outcome once it is done, or why it was dropped. */
+export type Goal = { id: number; text: string; state: 'open' | 'done' | 'dropped'; note: string; requirements: Requirement[] };
+
 export type AgentEvent =
   | { type: 'message'; message: StoredMessage }
   | { type: 'delta'; delta: Delta }
@@ -106,4 +111,5 @@ export type AgentEvent =
   | { type: 'reset' }
   | { type: 'running'; running: boolean; since?: number }
   /** Why a running chat is not moving, such as a busy provider. Empty once it moves again. */
-  | { type: 'status'; text: string; until?: number };
+  | { type: 'status'; text: string; until?: number }
+  | { type: 'goal'; goal: Goal };

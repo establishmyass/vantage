@@ -18,6 +18,9 @@ const MIGRATIONS = [`
   CREATE INDEX bot_asks_by_asker ON bot_asks(asked_by);
 `, 'ALTER TABLE bot_asks ADD COLUMN at INTEGER NOT NULL DEFAULT 0'];
 
+/** True while another bot still works on something this chat asked for. */
+export const waitsForBot = (store: Store, sessionId: string): boolean => !!store.db.prepare('SELECT 1 FROM bot_asks WHERE asked_by = ? AND answered = 0').get(sessionId);
+
 /** A chat's last words, and why it stopped if it did not finish. */
 function answerOf(store: Store, sessionId: string): string {
   const messages = store.messages(sessionId);
@@ -40,7 +43,7 @@ export const bots: Plugin = {
     const answer = (sessionId: string) => {
       const ask = asked(sessionId);
       if (!ask || ask.answered || store.inbox(sessionId).length || tasks.running().some((task) => task.sessionId === sessionId)) return;
-      if (store.db.prepare('SELECT 1 FROM bot_asks WHERE asked_by = ? AND answered = 0').get(sessionId)) return;
+      if (waitsForBot(store, sessionId)) return;
       store.db.prepare('UPDATE bot_asks SET answered = 1 WHERE session_id = ?').run(sessionId);
       if (!store.session(ask.askedBy)) return;
       // Information, like a tool's output: it may carry what a web page said.

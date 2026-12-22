@@ -40,8 +40,18 @@ export class TwoFactor {
     this.#store = store;
   }
 
-  get enabled(): boolean {
-    return !!this.#store.secret('totp');
+  /** `off` is only ever chosen on the server, by whoever can run setup.ts there. Until then signing in is refused. */
+  get state(): 'unset' | 'on' | 'off' {
+    return this.#store.secret('totp') ? 'on' : this.#store.setting('two_factor') === 'off' ? 'off' : 'unset';
+  }
+
+  /** From now on the access token alone signs in. The key and the recovery codes are gone, so turning it on again makes new ones. */
+  turnOff(): void {
+    this.#store.transaction(() => {
+      this.#store.deleteSecret('totp');
+      this.#store.setSetting('recovery_codes', '[]');
+      this.#store.setSetting('two_factor', 'off');
+    });
   }
 
   recoveryLeft(): number {
@@ -56,6 +66,7 @@ export class TwoFactor {
       this.#store.setSecret('totp', secret);
       this.#store.setSetting('recovery_codes', JSON.stringify(recovery.map(hash)));
       this.#store.setSetting('totp_step', '0');
+      this.#store.setSetting('two_factor', 'on');
       // Every browser signs in again with the new key, including any signed in before there was one.
       this.#store.db.exec('DELETE FROM logins');
     });

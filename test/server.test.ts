@@ -101,7 +101,7 @@ test('the whole program: sign-in, chat over the event stream, kill, restart, res
   const page = await app.call('GET', '/');
   assert.match(page.body, /<title>Vantage/);
   assert.match(page.headers.get('content-security-policy')!, /default-src 'none'/);
-  for (const path of ['/app.js', '/style.css', '/vendor/marked.js', '/vendor/purify.js', '/icon-192.png', '/manifest.webmanifest']) {
+  for (const path of ['/app.js', '/faces.js', '/style.css', '/vendor/marked.js', '/vendor/purify.js', '/icon-192.png', '/manifest.webmanifest']) {
     assert.equal((await app.call('GET', path)).status, 200, path);
   }
   for (const path of ['/../package.json', '/src/main.ts', '/vendor/../app.js/x', '/api/state', '/api/mcp', '/api/events', '/api/browser', '/api/browser/stream', '/api/pictures/1/0']) {
@@ -225,6 +225,56 @@ test('signing in takes the token and a code, guessing slows down, and alerts go 
   assert.equal(await app.stop('SIGTERM'), 0);
   receiver.close();
   model.close();
+});
+
+test('a chat shows the last thing said in it as one plain line', () => {
+  const store = openStore();
+  const connection = store.addConnection({ label: 'x', protocol: 'chat', baseUrl: 'http://x', auth: 'key', contextLimit: 1 }, API_KEY);
+  const { id } = store.createSession(connection.id, 'm');
+  assert.equal(store.lastWords(id), '');
+  store.append(id, { role: 'user', content: [{ type: 'text', text: 'Check the\n\nbackups' }] });
+  assert.equal(store.lastWords(id), 'Check the backups');
+  store.append(id, { role: 'assistant', content: [{ type: 'text', text: '**All 3** ran.' }], native: { connectionId: connection.id, content: [] } });
+  store.append(id, { role: 'user', content: [{ type: 'tool_result', callId: 'a', text: 'ok', isError: false }] });
+  store.append(id, { role: 'notice', kind: 'error', text: 'The model is away.' });
+  assert.equal(store.lastWords(id), 'All 3 ran.', 'results and notices are not what anyone said');
+  store.db.close();
+});
+
+test('two-step sign-in can be turned off on the server, and on again', { timeout: 60_000 }, async () => {
+  const dataDir = tempDir();
+  const { code } = enroll(dataDir);
+  const app = await boot(dataDir, 18_795);
+  const signIn = (body: object) => app.call('POST', '/api/login', body, { 'x-forwarded-for': '203.0.113.1' });
+  const asks = async () => (await app.call('GET', '/api/login')).body.twoStep;
+  assert.equal(await asks(), true);
+  assert.equal((await signIn({ token: TOKEN })).status, 400, 'the token alone is not enough while it is on');
+
+  const setup = (flag: string) => new Promise<string>((resolve) => {
+    const child = spawn(process.execPath, [join(import.meta.dirname, '../src/setup.ts'), flag], {
+      env: { PATH: process.env.PATH, VANTAGE_DATA: dataDir, VANTAGE_ACCESS_TOKEN: TOKEN, VANTAGE_MASTER_KEY: MASTER_KEY }, stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    let output = '';
+    child.stdout.on('data', (chunk) => { output += chunk; });
+    child.on('exit', () => resolve(output));
+  });
+  assert.match(await setup('--no-2fa'), /Two-step sign-in is off/);
+  assert.equal(await asks(), false);
+  assert.equal((await signIn({ token: `${TOKEN}x` })).status, 401);
+  const signedIn = await signIn({ token: TOKEN });
+  assert.equal(signedIn.status, 200);
+  const cookie = { cookie: signedIn.headers.get('set-cookie')!.split(';')[0]!, host: 'localhost' };
+  assert.equal((await app.call('GET', '/api/state', undefined, cookie)).body.settings.twoStep, false);
+
+  // An update runs this one, and must leave the choice alone.
+  assert.match(await setup('--credentials'), /Two-step sign-in is off/);
+  assert.equal(await asks(), false);
+
+  enroll(dataDir);
+  assert.equal(await asks(), true);
+  assert.equal((await app.call('GET', '/api/state', undefined, cookie)).status, 401, 'turning it on signs every browser out');
+  assert.equal((await signIn({ token: TOKEN, code: code() })).status, 401, 'the old key is gone');
+  assert.equal(await app.stop('SIGTERM'), 0);
 });
 
 test('a reply is read aloud for a signed-in browser, and made into sound only once', { timeout: 60_000 }, async () => {

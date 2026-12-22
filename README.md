@@ -6,6 +6,7 @@ A personal AI agent that runs around the clock on your own server. You talk to i
 - **One set of permissions.** Ask before you go, Approve for me, or Full access. The same rule covers the main chat and every agent it hands work to. Approve for me follows rules you write in your own words.
 - **Several bots.** Each with its own name, character, instructions, model, permissions, tools and memory. They share what they learn about you, and hand work to each other.
 - **Built for long work.** No step limit and no time limit. It survives outages, restarts and used-up plans, and it notices when it goes in circles.
+- **Done means proven.** For a job with several requirements the bot sets a goal, and the chat shows it. The goal counts as done only when tool results prove every requirement and a separate reviewer agrees. A bot that stops too early is reminded of what is left. The idea comes from [NVIDIA NOCA](https://github.com/NVIDIA/NOCA).
 - **Plan usage in view.** How much of each 5-hour, daily and weekly limit is used and how much is left, with reset times, as each plan reports them.
 - **Locked down.** Signing in takes the access token and a code from an authenticator app, or a passkey, and guessing gets slower with every miss. The installer turns on a firewall that lets in SSH and the web only.
 - **Routines.** Standing work that starts on a schedule, when a web page changes, when mail arrives, or when another service calls its address. Quiet checks cost no model call.
@@ -17,7 +18,7 @@ A personal AI agent that runs around the clock on your own server. You talk to i
 - **Files and secrets.** Attach files and pictures, and download what the bot makes. It uses passwords and keys without seeing them.
 - **Skills.** Four ship with it, and the bot saves its own as it learns.
 - **It tells you.** By Telegram, Slack, Discord, email, webhook or text message, when it waits for your answer, hits an error or gets stuck, and when a routine finds something.
-- **Dark or light.** Blue-black or red on white, following your device unless you pick one.
+- **Dark or light.** A calm messenger, near-black or white, following your device unless you pick one. Each bot has a face of its own, and its eyes show how it is doing: looking about at work, wide open when it waits for you, closed when all is quiet.
 
 How it works: [ARCHITECTURE.md](ARCHITECTURE.md). What has been tested and what has not: [PROGRESS.md](PROGRESS.md).
 
@@ -32,6 +33,8 @@ curl -fsSL https://raw.githubusercontent.com/establishmyass/vantage/main/install
 It asks for the domain, builds the image, gets a certificate through [Caddy](https://caddyserver.com), and asks how much the bot may do by itself and which models to connect. At the end it shows your access token, a QR code for your authenticator app and ten recovery codes. Put them in a password manager. The recovery codes are shown only once.
 
 Once signed in, add a passkey under Settings, Account, and sign in with your fingerprint, face or screen lock from then on. Adding one asks for a code from the authenticator app.
+
+To sign in with the access token alone, install with `VANTAGE_2FA=off`, or turn two-step sign-in off later with the command under [Run it](#run-it). Anyone who gets the token then gets in, so turn it back on when you can.
 
 It also sets up the server: a firewall that lets in SSH, HTTP and HTTPS only, automatic security updates, and kernel settings that ignore redirects and source routing. Rules you already had stay, and it lists them. SSH is left as it is. If it takes passwords, the installer says so, and the firewall turns away an address that keeps trying. Set `VANTAGE_FIREWALL=off` if you manage the firewall yourself.
 
@@ -106,7 +109,8 @@ All on the server. `as-vantage` runs a command as the user that owns the contain
 
 ```sh
 as-vantage podman exec -it vantage node src/setup.ts --credentials     # the access token, and two-step sign-in if it is not set up
-as-vantage podman exec -it vantage node src/setup.ts --new-2fa         # a new phone, or new recovery codes
+as-vantage podman exec -it vantage node src/setup.ts --new-2fa         # a new phone, new recovery codes, or two-step sign-in on again
+as-vantage podman exec -it vantage node src/setup.ts --no-2fa          # two-step sign-in off: the access token alone signs in
 as-vantage podman exec -it vantage node src/setup.ts                   # the setup questions again
 as-vantage podman logs -f vantage
 as-vantage systemctl --user restart vantage

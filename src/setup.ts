@@ -15,7 +15,8 @@ import { Vault } from './vault.ts';
 // token and the two-step sign-in. `install.sh` runs this at the end, and it can be run again at any time:
 //   node src/setup.ts                  the questions, then the sign-in details
 //   node src/setup.ts --credentials    only the sign-in details, setting up two-step sign-in if it is not yet
-//   node src/setup.ts --new-2fa        a new authenticator key and recovery codes, for a new or lost phone
+//   node src/setup.ts --new-2fa        a new authenticator key and recovery codes, for a new or lost phone, or to turn it on again
+//   node src/setup.ts --no-2fa         turns two-step sign-in off, so the access token alone signs in
 
 const config = loadConfig();
 const store = new Store(join(config.dataDir, 'private/vantage.db'), new Vault(config.masterKey));
@@ -42,7 +43,7 @@ function signIn(): void {
   cookie = `vantage_login=${value}`;
 }
 
-if (!process.stdin.isTTY && !flags.includes('--credentials')) {
+if (!process.stdin.isTTY && !flags.some((flag) => flag === '--credentials' || flag === '--no-2fa')) {
   console.log('Run this in a terminal: as-vantage podman exec -it vantage node src/setup.ts');
   process.exit(1);
 }
@@ -155,13 +156,18 @@ async function questions(): Promise<void> {
 /** Shows the access token, and sets up two-step sign-in if it is not yet, or anew when asked. */
 async function credentials(renew: boolean): Promise<void> {
   console.log(`\n${bold('Your access token')}\n  ${config.accessToken}`);
-  if (twoFactor.enabled && !renew) {
+  if (twoFactor.state === 'off' && !renew) {
+    console.log(`\n${bold('Two-step sign-in is off.')} Anyone with this token can sign in, so keep it in a password manager.`);
+    console.log('To turn it on: as-vantage podman exec -it vantage node src/setup.ts --new-2fa');
+    return footer();
+  }
+  if (twoFactor.state === 'on' && !renew) {
     console.log(`\n${bold('Two-step sign-in')} is on, with ${twoFactor.recoveryLeft()} unused recovery codes.`);
     console.log('For a new or lost phone: as-vantage podman exec -it vantage node src/setup.ts --new-2fa');
     console.log(`\n${bold('Keep the token in a password manager.')}`);
     return footer();
   }
-  if (twoFactor.enabled && terminal && !/^y/i.test(await ask('This replaces the key in your authenticator app and the recovery codes. Go on? [y/N] '))) return;
+  if (twoFactor.state === 'on' && terminal && !/^y/i.test(await ask('This replaces the key in your authenticator app and the recovery codes. Go on? [y/N] '))) return;
   const { secret, uri, recovery } = twoFactor.enroll(config.origin ? new URL(config.origin).host : 'server');
   // Light squares on dark whatever the terminal's colours, which is how a QR code has to look.
   const qr = renderUnicodeCompact(uri, { border: 2 }).split('\n').map((line) => `  \x1b[97;40m${line}\x1b[0m`).join('\n');
@@ -185,6 +191,7 @@ function footer(): void {
   console.log('The setup questions again: as-vantage podman exec -it vantage node src/setup.ts');
 }
 
+if (flags.includes('--no-2fa')) twoFactor.turnOff();
 if (!flags.length) await questions();
 await credentials(flags.includes('--new-2fa'));
 process.exit(0);

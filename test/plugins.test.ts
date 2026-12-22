@@ -57,7 +57,7 @@ test('the memory review sees the conversation but never tool output', async (t) 
   // Load a second copy whose timer fires at once, to run the review without waiting.
   let review: () => unknown = () => {};
   await memory.setup({
-    ...services, setTools: () => {}, onUserMessage: () => {}, onClose: () => {}, setNote: () => {}, guard: () => {},
+    ...services, setTools: () => {}, onUserMessage: () => {}, onClose: () => {}, setNote: () => {}, guard: () => {}, onTurnEnd: () => {},
     every: (_, work) => { review = work; },
   });
   await review();

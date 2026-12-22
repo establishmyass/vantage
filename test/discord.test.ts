@@ -9,6 +9,7 @@ import { shell } from '../src/plugins/shell.ts';
 import { prepareFolders } from '../src/sandbox.ts';
 import { acceptWebSockets, fakeModel, fakeSpeech, kernel, openStore, tempDir, texts, type TestSocket } from './support.ts';
 
+const isolated = process.getuid?.() === 0 ? {} : { skip: 'needs to start as root, as it does in the container' };
 const TOKEN = 'MTAwMDAwMDAwMDAwMDAwOTAw.GabcDE.test-token-test-token-test-token';
 const OWNER = '1001';
 const STRANGER = '1002';
@@ -69,7 +70,7 @@ const until = async <T>(check: () => T, what: string): Promise<NonNullable<T>> =
   throw new Error(`Timed out waiting for ${what}`);
 };
 
-test('the bot answers in Discord, but only to the account that paired, with cards to tap and files both ways', { timeout: 60_000 }, async () => {
+test('the bot answers in Discord, but only to the account that paired, with cards to tap and files both ways', { ...isolated, timeout: 60_000 }, async () => {
   const dc = await fakeDiscord();
   const dataDir = tempDir();
   chmodSync(dataDir, 0o755);

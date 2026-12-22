@@ -21,19 +21,26 @@ let calls = 0;
 async function play(session: string, text: string, context: acp.AgentContext): Promise<acp.PromptResponse> {
   const send = (update: acp.SessionUpdate) => context.notify(client.session.update, { sessionId: session, update });
   const say = (said: string) => send({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: said } });
-  const begin = async (command: string) => {
+  const begin = async (command: string, name = 'Bash') => {
     const toolCallId = `t${process.pid}-${++calls}`;
-    await send({ sessionUpdate: 'tool_call', toolCallId, name: 'Bash', title: 'Terminal', kind: 'execute', status: 'pending', rawInput: {} });
+    await send({ sessionUpdate: 'tool_call', toolCallId, name, title: 'Terminal', kind: 'execute', status: 'pending', rawInput: {} });
     return toolCallId;
   };
   const end = (toolCallId: string, rawOutput: string, status: 'completed' | 'failed' = 'completed') => send({ sessionUpdate: 'tool_call_update', toolCallId, status, rawOutput });
+  const vantage = async () => {
+    const server = servers.get(session)!.find((item) => 'type' in item && item.type === 'http') as acp.McpServerHttp;
+    const mcp = new Client({ name: 'fake', version: '1' }, { versionNegotiation: { mode: 'auto' } });
+    await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: Object.fromEntries(server.headers.map(({ name, value }) => [name, value])) } }));
+    return mcp;
+  };
   const cancelled = new Promise<acp.PromptResponse>((resolve) => cancels.set(session, () => resolve({ stopReason: 'cancelled' })));
   const steered = new Promise<string>((resolve) => steers.set(session, resolve));
   const task = text.trim().split('\n').at(-1)!;
 
   if (task.includes('DEAD')) ended.add(session);
   if (ended.has(session)) throw new acp.RequestError(-32603, 'Internal error', { details: 'The session has ended.' });
-  if (task.includes('SAY-ALL')) await say(`I was told: ${text}`);
+  if (text.includes('<proof_')) await say('{"verdicts": [{"number": 1, "met": true, "why": "It is so."}]}');
+  else if (task.includes('SAY-ALL')) await say(`I was told: ${text}`);
   else if (task.includes('COMMAND')) {
     await say('Let me run it.');
     const toolCallId = await begin('make it so');
@@ -73,12 +80,29 @@ async function play(session: string, text: string, context: acp.AgentContext): P
     if (typeof heard !== 'string') return heard;
     await say(`Heard: ${heard}`);
   } else if (task.includes('TOOL')) {
-    const server = servers.get(session)!.find((item) => 'type' in item && item.type === 'http') as acp.McpServerHttp;
-    const mcp = new Client({ name: 'fake', version: '1' }, { versionNegotiation: { mode: 'auto' } });
-    await mcp.connect(new StreamableHTTPClientTransport(new URL(server.url), { requestInit: { headers: Object.fromEntries(server.headers.map(({ name, value }) => [name, value])) } }));
+    const mcp = await vantage();
     const { tools } = await mcp.listTools();
     const result = await mcp.callTool({ name: 'echo', arguments: { value: 'from the agent' } });
     await say(`Tools ${tools.map((tool) => tool.name).join(',')}; ${JSON.stringify(result.content)}`);
+    await mcp.close();
+  } else if (task.includes('GOAL')) {
+    // Sets a goal, or proves the one there is. It knows its own calls by other ids than Vantage shows.
+    const mcp = await vantage();
+    const use = async (name: string, input: Record<string, unknown>) => {
+      const toolCallId = await begin(name, `mcp__vantage__${name}`);
+      const result = await mcp.callTool({ name, arguments: input });
+      const said = (result.content as { text: string }[])[0]!.text;
+      await end(toolCallId, said, result.isError ? 'failed' : 'completed');
+      return said;
+    };
+    if (task.includes('SET')) await use('goal_set', { goal: 'Make it so', requirements: ['It is so'] });
+    else {
+      await end(await begin('make it so'), 'it is so');
+      let number: string | undefined;
+      while (!number) number = /^(\d+)\. Bash/m.exec(await use('goal_show', {}))?.[1];
+      await use('goal_check', { requirements: [{ number: 1, met: true, proof: [Number(number)] }], conclusion: 'It is so.' });
+    }
+    await say('That is all.');
     await mcp.close();
   } else await say(`Carrying on: ${task}`);
   return { stopReason: 'end_turn', usage: { inputTokens: 100, outputTokens: 10, totalTokens: 110 } };

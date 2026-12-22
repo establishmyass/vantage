@@ -14,7 +14,7 @@ Last updated 2026-12-18. The design and its reasons are in [ARCHITECTURE.md](ARC
 | Permission modes and one approval queue | Built and tested |
 | No step or time limit, background work, loop detection, optional limits | Built and tested |
 | Memory, schedules, shell, MCP servers | Built and tested |
-| Web app, dark (blue-black) and light (red on white), its own typeface, a start page that reports | Built. Checked in Chromium at desktop and phone sizes, with every text at WCAG AA contrast or better |
+| Web app, near-black or white, its own typeface, a face for each bot that shows its state, a start page that reports | Built. Checked in Chromium at desktop and phone sizes, with every text at WCAG AA contrast or better |
 | Web search and reading, one mailbox, skills, alerts from the bot | Built and tested. Each ran on a live server with a local model |
 | Add-ons: browser, Alpaca trading, Stripe, GitHub | Built. Browser and trading ran on a live server. Stripe and GitHub only as configuration |
 | Sign-in with the access token and a code from an authenticator app, recovery codes, slower guessing | Built and tested |

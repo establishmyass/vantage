@@ -21,6 +21,7 @@ import { checkAccount, emailAccount, type Account } from './plugins/email.ts';
 import type { McpPlugin } from './plugins/mcp.ts';
 import { CHANNELS, telegramSetup, type Channel, type Channels, type Notifier } from './notify.ts';
 import { forgetMemory, listMemories } from './plugins/memory.ts';
+import { goalOf, prepareGoals } from './plugins/goals.ts';
 import { deleteRoutine, hookKey, listRoutines, MAX_HOOK_BODY, pauseRoutine, receiveHook, runNow } from './plugins/routines.ts';
 import { deleteWorkflow, getWorkflow, listWorkflows, runWorkflow } from './plugins/workflows.ts';
 import { deleteSkill, listSkills } from './plugins/skills.ts';
@@ -66,7 +67,7 @@ const require = createRequire(import.meta.url);
 /** Every file the browser may load. Anything not listed does not exist. */
 const FILES: Record<string, string> = {
   '/': join(WEB, 'index.html'),
-  ...Object.fromEntries(['app.js', 'theme.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'fonts/vantage-sans.woff2', 'fonts/vantage-mono.woff2']
+  ...Object.fromEntries(['app.js', 'faces.js', 'theme.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'fonts/vantage-sans.woff2', 'fonts/vantage-mono.woff2']
     .map((name) => [`/${name}`, join(WEB, name)])),
   '/vendor/marked.js': join(dirname(require.resolve('marked')), 'marked.esm.js'),
   '/vendor/purify.js': join(dirname(require.resolve('dompurify')), 'purify.es.mjs'),
@@ -221,6 +222,8 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     store.db.exec('DELETE FROM logins');
     store.setSetting('access_token_hash', accessHash.toString('hex'));
   }
+  // Every chat's snapshot reads them, also when the plugin did not start.
+  prepareGoals(store);
   const twoFactor = new TwoFactor(store);
   // They stay when the token or the authenticator key changes: Settings, Account removes them.
   const passkeys = new Passkeys(store);
@@ -292,6 +295,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       lastConnectionId: store.setting('last_connection'),
       lastModel: store.setting('last_model'),
       auto: store.setting('auto_model') !== 'off',
+      twoStep: twoFactor.state !== 'off',
       recoveryCodes: twoFactor.recoveryLeft(),
       alerts: notifier.view(),
       voice: !!voiceSetup(store),
@@ -592,10 +596,12 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       const wait = Math.max(throttle.wait(address), throttle.wait('token'));
       if (wait) throw tooMany(wait);
       // A passkey outlives the cookie, so a stolen cookie alone must not be enough to add one.
-      if (!twoFactor.verify(text(body, 'code'))) {
+      const off = twoFactor.state === 'off';
+      const proof = text(body, 'code');
+      if (!(off ? timingSafeEqual(sha256(proof), accessHash) : twoFactor.verify(proof))) {
         throttle.fail(address);
         throttle.fail('token');
-        throw new HttpError(403, 'The code is not right.');
+        throw new HttpError(403, `The ${off ? 'access token' : 'code'} is not right.`);
       }
       return passkeys.creationOptions(origin);
     }],
@@ -621,14 +627,14 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     response.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
     const send = (event: string, data: unknown) => response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     const onSession = (id: string, event: AgentEvent) => { if (id === sessionId) send('session', event.type === 'message' ? { ...event, message: light(event.message) } : event); };
-    const onSessions = () => send('sessions', store.sessions());
+    const onSessions = () => send('sessions', store.sessions().map((session) => ({ ...session, lastWords: store.lastWords(session.id) })));
     const onApprovals = () => send('approvals', permissions.waiting());
     const onTasks = () => send('tasks', tasks.running());
     const onAgents = () => send('agents', agents.states());
     for (const start of [onSessions, onApprovals, onTasks, onAgents]) start();
     if (sessionId) {
       const { partial, status, since } = agent.live(sessionId) ?? { partial: { text: '', thinking: '' }, status: { text: '' } };
-      send('snapshot', { sessionId, messages: store.messages(sessionId).map(light), running: agent.isRunning(sessionId), partial, status, since });
+      send('snapshot', { sessionId, messages: store.messages(sessionId).map(light), running: agent.isRunning(sessionId), partial, status, since, goal: goalOf(store, sessionId) ?? null });
       agent.events.on('session', onSession);
     }
     agent.events.on('sessions', onSessions);
@@ -708,6 +714,8 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       }
       return json(202, { accepted: true });
     }
+    // The sign-in page asks for a code only where one is needed.
+    if (request.method === 'GET' && url.pathname === '/api/login') return json(200, { twoStep: twoFactor.state !== 'off' });
     // The only place a browser gets signed in: with the token and a code, or with a passkey.
     const login = request.method === 'POST' && /^\/api\/login(\/passkey(\/start)?)?$/.exec(url.pathname);
     if (login) {
@@ -726,16 +734,17 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
           throw new HttpError(401, errorText(error));
         }
       } else {
-        if (!twoFactor.enabled) throw new HttpError(403, 'Two-step sign-in is not set up yet. On the server, run: as-vantage podman exec -it vantage node src/setup.ts --credentials');
+        if (twoFactor.state === 'unset') throw new HttpError(403, 'Two-step sign-in is not set up yet. On the server, run: as-vantage podman exec -it vantage node src/setup.ts --credentials');
         const tokenRight = timingSafeEqual(sha256(text(body, 'token')), accessHash);
-        if (!tokenRight || !twoFactor.verify(text(body, 'code'))) {
+        const off = twoFactor.state === 'off';
+        if (!tokenRight || !(off || twoFactor.verify(text(body, 'code')))) {
           throttle.fail(address);
           if (tokenRight) {
             // Whoever this is has the token. Slow everyone down, and tell the owner.
             throttle.fail('token');
             notifier.alert({ kind: 'security', title: 'Someone used your access token with a wrong code.', text: `From ${address}. If it was not you, make a new access token, as the README says under "A new access token".` });
           }
-          throw new HttpError(401, 'The access token or the code is not right.');
+          throw new HttpError(401, off ? 'The access token is not right.' : 'The access token or the code is not right.');
         }
         throttle.succeed('token');
       }

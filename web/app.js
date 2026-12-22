@@ -1,5 +1,6 @@
 import { marked } from '/vendor/marked.js';
 import DOMPurify from '/vendor/purify.js';
+import { face, looksOf, MARK } from '/faces.js';
 
 // Signing in with ChatGPT returns to 127.0.0.1, and cookies do not cross from localhost, so use one name throughout.
 if (location.hostname === 'localhost') location.replace(location.href.replace('//localhost', '//127.0.0.1'));
@@ -81,6 +82,11 @@ const modelLists = new Map();
 const currentSession = () => sessions.find((session) => session.id === current);
 /** A chat's bot, or the one a new chat would go to: the first, unless the user picks another. */
 const botOf = (session) => state.bots.find((bot) => bot.id === (session ? session.botId : nextBot)) ?? state.bots[0];
+const faceOf = (bot, size, mood) => face(looksOf(state.bots).get(bot.id), size, mood);
+const waitsForYou = (id) => approvals.some((item) => item.sessionId === id);
+const moodOf = (session) => (waitsForYou(session.id) ? 'waiting' : session.running ? 'working' : 'idle');
+/** How things stand over all chats. */
+const moodOfAll = () => (approvals.length ? 'waiting' : sessions.some((session) => session.running) ? 'working' : 'asleep');
 const readyAgents = () => state.agents.filter((agent) => agent.state === 'ready');
 const canChat = () => state.connections.length > 0 || readyAgents().length > 0;
 
@@ -105,12 +111,20 @@ setInterval(() => {
 
 // Signing in
 
+$('login-face').append(face(MARK, 88));
+/** Nobody looks while you fill in the token. */
+$('token').oninput = () => { $('login-face').firstChild.dataset.mood = $('token').value ? 'asleep' : 'idle'; };
+
 function showLogin() {
   source?.close();
   $('settings').close();
   $('app').hidden = true;
   $('login').hidden = false;
   $('token').focus();
+  api('GET', '/login').then(({ twoStep }) => {
+    for (const id of ['code', 'code-label', 'use-recovery']) $(id).hidden = !twoStep;
+    $('code').required = twoStep;
+  }, () => {});
 }
 
 $('use-recovery').onclick = () => {
@@ -194,6 +208,10 @@ async function start() {
   checkQuota();
 }
 
+// A page left behind may be kept for the Back button, and its stream would hold one of the browser's six connections to us.
+window.addEventListener('pagehide', () => source?.close());
+window.addEventListener('pageshow', (event) => { if (event.persisted && state && $('login').hidden) connect(); });
+
 const checkQuota = () => api('POST', '/agents/check').catch(() => {});
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state && $('login').hidden) checkQuota(); });
 
@@ -221,6 +239,7 @@ function connect() {
     if (snapshot.partial.thinking) addDelta({ type: 'thinking', text: snapshot.partial.thinking });
     if (snapshot.partial.text) addDelta({ type: 'text', text: snapshot.partial.text });
     setRunning(snapshot.running, snapshot.since, snapshot.status);
+    renderGoal(snapshot.goal);
     $('scroller').scrollTop = $('scroller').scrollHeight;
     if (!snapshot.running) readVoiced();
   });
@@ -232,6 +251,7 @@ function connect() {
       else if (update.type === 'reset') clearLive();
       else if (update.type === 'running') setRunning(update.running, update.since);
       else if (update.type === 'status') setRunning(running, undefined, update);
+      else if (update.type === 'goal') renderGoal(update.goal);
     });
     if (update.type === 'running' && !update.running) readVoiced();
   });
@@ -456,6 +476,7 @@ function renderReport() {
   if (!heading) return;
   const working = sessions.filter((session) => session.running);
   const many = (count, one, more) => (count === 1 ? one : `${count} ${more}`);
+  $('report-face').replaceChildren(faceOf(botOf(), 120, moodOfAll()));
   heading.textContent = approvals.length ? `${many(approvals.length, 'One decision waits', 'decisions wait')} for you.`
     : working.length ? `${many(working.length, 'One chat is', 'chats are')} at work.`
     : 'All quiet.';
@@ -467,14 +488,14 @@ function renderReport() {
     working.length && ['At work on ', ...working.flatMap((session, index) => [index ? ', ' : '', link(session.id)]), '.'],
     next && ['The next scheduled run is in ', clock('until', next.nextAt), ', in ', link(next.sessionId), '.'],
     listening > 0 && [`${many(listening, 'One routine waits', 'routines wait')} for a page, mail or a call.`],
-    !approvals.length && !working.length && !active.length && ['Nothing runs and nothing waits for you. Give Vantage its next job below.'],
+    !approvals.length && !working.length && !active.length && [`Nothing runs and nothing waits for you. Give ${botOf().name} its next job below.`],
   ].filter(Boolean);
   $('facts').replaceChildren(...facts.map((parts) => el('p', {}, ...parts)));
 }
 
 function showWelcome() {
   if (canChat()) {
-    $('transcript').replaceChildren(el('div', { className: 'welcome' }, el('h1', { id: 'report' }), el('div', { id: 'facts', className: 'facts' })));
+    $('transcript').replaceChildren(el('div', { className: 'welcome' }, el('div', { id: 'report-face' }), el('h1', { id: 'report' }), el('div', { id: 'facts', className: 'facts' })));
     renderReport();
     api('GET', '/routines').then((list) => {
       routines = list;
@@ -482,7 +503,7 @@ function showWelcome() {
     }, () => {});
     return;
   }
-  $('transcript').replaceChildren(el('div', { className: 'welcome' },
+  $('transcript').replaceChildren(el('div', { className: 'welcome' }, faceOf(botOf(), 120),
     el('h1', { textContent: 'Connect a model to begin' }),
     el('div', { className: 'facts' }, el('p', { textContent: 'Sign in with a Claude, ChatGPT, Grok or Google AI plan, or use an API key.' })),
     el('button', { className: 'primary', type: 'button', textContent: 'Connect a model', onclick: () => openSettings('models') })));
@@ -588,6 +609,32 @@ function renderTasks() {
     el('button', { type: 'button', className: 'text-button', textContent: 'Stop', 'aria-label': `Stop ${task.title.slice(0, 80)}`, onclick: () => act(() => api('POST', `/tasks/${task.id}/stop`)) }))));
 }
 
+/** What the chat is working towards: one quiet line, with the requirements folded behind it. */
+function renderGoal(goal) {
+  const box = $('goal');
+  box.hidden = !goal;
+  if (!goal) return;
+  const { state, text, note, requirements } = goal;
+  const count = (wanted) => requirements.filter((item) => item.state === wanted).length;
+  box.className = `goal ${state} ${state === 'open' && count('unmet') ? 'short' : ''}`;
+  box.querySelector('b').textContent = { open: 'Goal', done: 'Goal done', dropped: 'Goal dropped' }[state];
+  box.querySelector('.what').textContent = text;
+  box.querySelector('.count').textContent = `${count('met')} of ${requirements.length} met`;
+  box.querySelector('.note').textContent = note;
+  box.querySelector('ol').replaceChildren(...requirements.map((item) => el('li', { className: item.state },
+    el('span', { className: 'state', textContent: { open: 'Open', met: 'Met', unmet: 'Not met' }[item.state] }),
+    el('span', { className: 'text', textContent: item.text }),
+    item.calls.length > 0 && el('button', { type: 'button', className: 'text-button', textContent: 'Proof', 'aria-label': `Show the proof for: ${item.text}`, onclick: () => showCalls(item.calls) }),
+    item.reason && el('p', { className: 'why', textContent: item.reason }))));
+}
+
+/** Opens tool calls in the conversation and goes to the first. */
+function showCalls(ids) {
+  const rows = ids.map((id) => $('transcript').querySelector(`[data-call="${CSS.escape(id)}"]`)).filter(Boolean);
+  rows.forEach((row) => { row.open = true; });
+  rows[0]?.scrollIntoView({ block: 'center' });
+}
+
 // Plan usage
 
 const level = (percent) => (percent >= 95 ? 'danger' : percent >= 80 ? 'high' : '');
@@ -646,10 +693,30 @@ function route() {
   $('app').classList.remove('menu-open');
   renderApprovals();
   renderTasks();
+  renderGoal(null);
   connect();
   if (matchMedia('(pointer: fine)').matches) $('input').focus();
 }
 window.addEventListener('hashchange', () => { if (state) route(); });
+
+/** The bots, large for the one a new chat goes to. A tap on another starts one with it. */
+function renderBots() {
+  const chosen = botOf();
+  const button = (bot, size, mood) => {
+    const node = el('button', { type: 'button', title: `New chat with ${bot.name}`, 'aria-label': `New chat with ${bot.name}` }, faceOf(bot, size, mood));
+    node.onclick = () => {
+      nextBot = bot.id;
+      // A new chat starts on its bot's model.
+      nextModel = undefined;
+      renderSessions();
+      $('new-chat').click();
+    };
+    return node;
+  };
+  const others = state.bots.filter((bot) => bot !== chosen);
+  $('bots').replaceChildren(button(chosen, 76, canChat() ? moodOfAll() : 'idle'), el('p', { textContent: chosen.name }),
+    ...(others.length ? [el('div', {}, ...others.map((bot) => button(bot, 34)))] : []));
+}
 
 function renderSessions() {
   const many = state.bots.length > 1;
@@ -660,16 +727,19 @@ function renderSessions() {
       await act(() => api('DELETE', `/sessions/${session.id}`));
       if (session.id === current) location.hash = '';
     };
-    // Chats of the first bot are the usual case, so only the others carry a name.
-    const owner = many && session.botId !== state.bots[0]?.id && state.bots.find((bot) => bot.id === session.botId);
-    const link = el('a', { href: `#/c/${session.id}`, title: session.title }, owner && el('span', { className: 'who', textContent: owner.name }), session.title);
+    const needed = waitsForYou(session.id);
+    const bot = botOf(session);
+    const link = el('a', { href: `#/c/${session.id}`, title: many ? `${bot.name}: ${session.title}` : session.title }, faceOf(bot, 40, moodOf(session)),
+      el('span', { className: 'title', textContent: session.title }),
+      el('span', { className: 'last', textContent: needed ? 'Waiting for you' : session.running ? 'Working…' : session.lastWords || bot.name }));
     if (session.id === current) link.setAttribute('aria-current', 'page');
-    const needed = approvals.some((item) => item.sessionId === session.id);
-    if (needed) link.append(el('span', { className: 'hidden-text', textContent: ' (waiting for you)' }));
     return el('li', { className: `${session.id === current ? 'current' : ''} ${needed ? 'needed' : session.running ? 'running' : ''}` }, link, remove);
   }));
   const session = currentSession();
-  $('title').hidden = !session;
+  renderBots();
+  $('name').hidden = !session;
+  if (session) $('name-face').replaceChildren(faceOf(botOf(session), 26, moodOf(session)));
+  input.placeholder = `Message ${botOf(session).name}`;
   if (session && document.activeElement !== $('title')) $('title').value = session.title;
   document.title = `${approvals.length ? `(${approvals.length}) ` : ''}${session ? `${session.title} · ` : ''}Vantage`;
   if (!current) renderReport();
@@ -1266,7 +1336,7 @@ const PERSONAS = { amadeus: ['Amadeus', 'Sharp, curious and dry, after the AI in
 /** What each built-in plugin lets a bot do. Installed plugins and add-ons go by their own names. */
 const PLUGINS = {
   memory: 'Memory', routines: 'Routines', shell: 'Commands on the server', web: 'Web search and pages', email: 'Email', skills: 'Skills',
-  secrets: 'Passwords and keys', computer: 'Seeing and using the browser, and handing it to you', notify: 'Alerts to you', delegate: 'Other models', bots: 'Other bots',
+  secrets: 'Passwords and keys', computer: 'Seeing and using the browser, and handing it to you', notify: 'Alerts to you', delegate: 'Other models', bots: 'Other bots', goals: 'Goals',
 };
 /** What to say under a bot once the pane has been drawn again after a change. */
 let botNote;
@@ -1343,7 +1413,7 @@ async function botsPane() {
     el('p', { textContent: 'Each bot has its own name, character, instructions, model, permissions, tools and memory. What they learn about you, they share. Bots can hand work to each other. New chats go to the first one unless you pick another, and Telegram, Slack and Discord always do.' }),
     el('section', {},
       ...state.bots.map((bot, index) => el('details', { className: 'channel', open: shown?.key === bot.id },
-        el('summary', {}, icon('chevron'), bot.name, index === 0 && el('span', { className: 'badge on', textContent: 'First' })), editor(bot))),
+        el('summary', {}, icon('chevron'), faceOf(bot, 32), bot.name, index === 0 && el('span', { className: 'badge on', textContent: 'First' })), editor(bot))),
       el('details', { className: 'channel' }, el('summary', {}, icon('chevron'), 'Add a bot'), editor())),
   ];
 }
@@ -1468,10 +1538,11 @@ async function accountPane() {
   const signOut = el('button', { className: 'secondary', textContent: 'Sign out' });
   const passkeys = await api('GET', '/passkeys');
   const name = el('input', { required: true, maxLength: 60, placeholder: 'My phone', autocomplete: 'off' });
-  const code = el('input', { required: true, inputMode: 'numeric', maxLength: 24, placeholder: '123456', autocomplete: 'one-time-code' });
+  const code = el('input', state.settings.twoStep ? { required: true, inputMode: 'numeric', maxLength: 24, placeholder: '123456', autocomplete: 'one-time-code' }
+    : { required: true, type: 'password', autocomplete: 'off' });
   const add = el('button', { className: 'primary', textContent: 'Add a passkey' });
   const addError = el('p', { className: 'error', role: 'alert' });
-  const addPasskey = el('form', {}, el('div', { className: 'pair' }, field('Name', name), field('Code from your authenticator app', code)),
+  const addPasskey = el('form', {}, el('div', { className: 'pair' }, field('Name', name), field(state.settings.twoStep ? 'Code from your authenticator app' : 'Access token', code)),
     el('div', { className: 'actions' }, add), addError);
   addPasskey.onsubmit = working(add, addError, async () => {
     const options = await api('POST', '/passkeys/start', { code: code.value });
@@ -1491,9 +1562,12 @@ async function accountPane() {
   });
   return [
     el('section', { className: 'group' }, el('h3', { textContent: 'Appearance' }), themes, el('p', { textContent: 'Automatic follows this device.' })),
-    el('section', { className: 'group' }, el('h3', { textContent: 'Two-step sign-in' }),
+    el('section', { className: 'group' }, el('h3', { textContent: 'Two-step sign-in' }), ...(state.settings.twoStep ? [
       el('p', { textContent: `On. Signing in takes the access token and a code from your authenticator app. ${left} of 10 recovery codes left${left < 3 ? ', so make new ones soon' : ''}.` }),
-      el('p', {}, 'For a new or lost phone, or new recovery codes, run this on the server: ', el('code', { textContent: 'as-vantage podman exec -it vantage node src/setup.ts --new-2fa' }))),
+      el('p', {}, 'For a new or lost phone, or new recovery codes, run this on the server: ', el('code', { textContent: 'as-vantage podman exec -it vantage node src/setup.ts --new-2fa' })),
+    ] : [
+      el('p', {}, el('strong', { textContent: 'Off.' }), ' Anyone who has the access token can sign in. To ask for a code from an authenticator app as well, run this on the server: ', el('code', { textContent: 'as-vantage podman exec -it vantage node src/setup.ts --new-2fa' })),
+    ])),
     (passkeysWork || passkeys.length > 0) && el('section', { className: 'group' }, el('h3', { textContent: 'Passkeys' }),
       el('p', { textContent: 'Sign in with your fingerprint, face or screen lock instead of the access token and code. Removing one also signs out your other browsers.' }),
       ...removable(passkeys, (key) => [key.name, `Added ${when(key.createdAt)}${key.usedAt ? `, last used ${when(key.usedAt)}` : ''}`], 'Remove', '/passkeys', 'None yet.'),
