@@ -33,9 +33,11 @@ export function parseDuck(html: string): SearchResult[] {
   });
 }
 
-/** Asked in quick succession, DuckDuckGo turns a server away. So searches wait for each other, with a pause between them. */
-export const PACE = { gapMs: 3000, restMs: 15_000 };
+/** Asked in quick succession, DuckDuckGo turns a server away. So searches wait for each other, with a pause between them. Once turned away, they leave it alone for a while. */
+export const PACE = { gapMs: 3000, restMs: 15_000, closedMs: 600_000 };
 let turn: Promise<void> = Promise.resolve();
+let closedUntil = 0;
+const TURNED_AWAY = 'The search page is turning this server away for now, and searches stay off for up to ten minutes so that it lets go. Go on without search: open sites you know with web_fetch or in the browser. Do not work around it through other search sites. For the user: a Brave Search key, under Settings, Tools, makes search dependable.';
 
 async function inTurn<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T> {
   const before = turn;
@@ -53,7 +55,9 @@ async function inTurn<T>(signal: AbortSignal, work: () => Promise<T>): Promise<T
 // shortcut: keyless search reads a results page, which can change or turn a server away; a Brave key is the steady path.
 async function searchDuck(query: string, count: number, signal: AbortSignal): Promise<SearchResult[]> {
   const url = `https://html.duckduckgo.com/html/?${new URLSearchParams({ q: query })}`;
+  if (Date.now() < closedUntil) throw new Error(TURNED_AWAY);
   return inTurn(signal, async () => {
+    if (Date.now() < closedUntil) throw new Error(TURNED_AWAY);
     for (let tries = 0; ; tries++) {
       const response = await fetch(url, { headers: { 'user-agent': BROWSER, 'accept-language': 'en-US,en;q=0.9' }, signal: AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) });
       // It answers 202 with a puzzle for people when it wants a pause. That is respected, not solved.
@@ -61,7 +65,10 @@ async function searchDuck(query: string, count: number, signal: AbortSignal): Pr
       const results = response.status === 200 ? parseDuck(page) : [];
       if (results.length) return results.slice(0, count);
       if (response.status === 200 && /class="[^"]*no-results/.test(page)) return [];
-      if (tries) throw new Error('The search page is turning this server away for now. Go on with addresses you know, or try again in a few minutes. Do not work around it through other search sites. For the user: a Brave Search key, under Settings, Tools, makes search dependable.');
+      if (tries) {
+        closedUntil = Date.now() + PACE.closedMs;
+        throw new Error(TURNED_AWAY);
+      }
       await sleep(PACE.restMs, undefined, { signal });
     }
   });
@@ -75,6 +82,8 @@ async function searchBrave(query: string, count: number, key: string, signal: Ab
   const plain = (text = '') => text.replace(/<[^>]+>/g, '').replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, '&');
   return (body.web?.results ?? []).map((item) => ({ title: plain(item.title), url: item.url ?? '', snippet: plain(item.description) }));
 }
+
+const NOTHING_READABLE = '(Nothing readable came with this page. It probably builds its content with JavaScript, so open it in the browser, with the browser add-on or with screen_look and screen_act. Do not dig through its scripts.)';
 
 const turndown = new TurndownService({ headingStyle: 'atx', codeBlockStyle: 'fenced', bulletListMarker: '-' });
 turndown.remove(['script', 'style', 'noscript', 'iframe', 'form', 'button']);
@@ -203,7 +212,7 @@ export const web: Plugin = {
           const part = page.text.slice(start, start + max_characters);
           const end = start + part.length;
           const more = end < page.text.length ? `\n\n[Characters ${start}–${end} of ${page.text.length}. For more, call again with start: ${end}.]` : '';
-          return `${page.title ? `# ${page.title}\n` : ''}${page.url}\n\n${part || '(nothing readable on this page)'}${more}`;
+          return `${page.title ? `# ${page.title}\n` : ''}${page.url}\n\n${part || NOTHING_READABLE}${more}`;
         },
       },
     ]);

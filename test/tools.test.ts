@@ -51,7 +51,7 @@ test('search results come out of DuckDuckGo’s page with their real addresses a
 test('without a key, searches wait their turn, rest when turned away, and never pass junk off as results', async () => {
   const { host, close } = await kernel({ plugins: [web] });
   const usual = { ...PACE };
-  Object.assign(PACE, { gapMs: 60, restMs: 90 });
+  Object.assign(PACE, { gapMs: 60, restMs: 90, closedMs: 400 });
   const at: number[] = [];
   const search = (query: string) => host.run(call('web_search', { query }), context());
   const answers = [
@@ -60,6 +60,7 @@ test('without a key, searches wait their turn, rest when turned away, and never 
     () => new Response('<div class="result"><a class="result__a" href="https://b.example/">B</a></div>'),
     () => new Response('<div class="result"><div class="no-results">Nothing</div></div>'),
     () => new Response('puzzle', { status: 202 }), () => new Response('puzzle', { status: 202 }),
+    () => new Response('<div class="result"><a class="result__a" href="https://c.example/">C</a></div>'),
   ];
   await withFetch(() => { at.push(Date.now()); return answers.shift()!(); }, async () => {
     const [a, b, none] = await Promise.all([search('a'), search('b'), search('c')]);
@@ -67,6 +68,11 @@ test('without a key, searches wait their turn, rest when turned away, and never 
     const refused = await search('d');
     assert.ok(refused.isError);
     assert.match(refused.text, /turning this server away/);
+    const asked = at.length;
+    assert.match((await search('e')).text, /turning this server away/);
+    assert.equal(at.length, asked, 'it is left alone for a while');
+    await new Promise((resolve) => setTimeout(resolve, 420));
+    assert.equal((await search('f')).text, '1. C\n   https://c.example/', 'and asked again later');
   });
   const waits = at.slice(1).map((time, index) => time - at[index]!);
   assert.ok(waits[0]! >= 55 && waits[1]! >= 85 && waits[2]! >= 55, `they were paced: ${waits.join(', ')}`);

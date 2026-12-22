@@ -263,7 +263,7 @@ The agent does have open internet access and can use whatever you put in its wor
 - **No spending cap by default.** Set one under Settings, Permissions, or at the vendor.
 - **A folder in the workspace can change how an agent behaves.** Claude Code and others read project settings from it. Writing such a file needs permission like anything else, but in Full access nobody is asked.
 - **Text messages through Twilio only.** Other services work through the webhook.
-- **Keyless search reads DuckDuckGo's results page.** It can change or turn a server away, and searches wait three seconds for each other. A Brave key avoids all of that. Bing's page was used before, until a live check showed that it gives a server unrelated results instead of turning it away.
+- **Keyless search reads DuckDuckGo's results page.** It can change or turn a server away, searches wait three seconds for each other, and after a refusal they stay off for ten minutes. A Brave key avoids all of that. Bing's page was used before, until a live check showed that it gives a server unrelated results instead of turning it away.
 - **`web_fetch` checks an address before it connects.** A name that resolves to a public address and then, a moment later, to a private one gets through. The shell can reach those anyway, but asks first.
 - **Real-money trading is one setting away.** Alpaca's server places orders when asked. The `trading-with-guardrails` skill asks before each real order, but a skill is advice to the model, not a lock. Keep live trading off unless you watch it.
 - **Guessing limits are kept in memory.** A restart clears them, which only the server's owner can cause.
