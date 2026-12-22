@@ -216,6 +216,42 @@ test('signing in takes the token and a code, guessing slows down, and alerts go 
   model.close();
 });
 
+test('two-step sign-in can be turned off on the server, and on again', { timeout: 60_000 }, async () => {
+  const dataDir = tempDir();
+  const { code } = enroll(dataDir);
+  const app = await boot(dataDir, 18_795);
+  const signIn = (body: object) => app.call('POST', '/api/login', body, { 'x-forwarded-for': '203.0.113.1' });
+  const asks = async () => (await app.call('GET', '/api/login')).body.twoStep;
+  assert.equal(await asks(), true);
+  assert.equal((await signIn({ token: TOKEN })).status, 400, 'the token alone is not enough while it is on');
+
+  const setup = (flag: string) => new Promise<string>((resolve) => {
+    const child = spawn(process.execPath, [join(import.meta.dirname, '../src/setup.ts'), flag], {
+      env: { PATH: process.env.PATH, VANTAGE_DATA: dataDir, VANTAGE_ACCESS_TOKEN: TOKEN, VANTAGE_MASTER_KEY: MASTER_KEY }, stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    let output = '';
+    child.stdout.on('data', (chunk) => { output += chunk; });
+    child.on('exit', () => resolve(output));
+  });
+  assert.match(await setup('--no-2fa'), /Two-step sign-in is off/);
+  assert.equal(await asks(), false);
+  assert.equal((await signIn({ token: `${TOKEN}x` })).status, 401);
+  const signedIn = await signIn({ token: TOKEN });
+  assert.equal(signedIn.status, 200);
+  const cookie = { cookie: signedIn.headers.get('set-cookie')!.split(';')[0]!, host: 'localhost' };
+  assert.equal((await app.call('GET', '/api/state', undefined, cookie)).body.settings.twoStep, false);
+
+  // An update runs this one, and must leave the choice alone.
+  assert.match(await setup('--credentials'), /Two-step sign-in is off/);
+  assert.equal(await asks(), false);
+
+  enroll(dataDir);
+  assert.equal(await asks(), true);
+  assert.equal((await app.call('GET', '/api/state', undefined, cookie)).status, 401, 'turning it on signs every browser out');
+  assert.equal((await signIn({ token: TOKEN, code: code() })).status, 401, 'the old key is gone');
+  assert.equal(await app.stop('SIGTERM'), 0);
+});
+
 test('a reply is read aloud for a signed-in browser, and made into sound only once', { timeout: 60_000 }, async () => {
   const dataDir = tempDir();
   const model = await fakeModel('chat', [{ text: '**Done.** The notes are in [notes.md](/api/files/notes.md).\n\n```\nls\n```' }]);
