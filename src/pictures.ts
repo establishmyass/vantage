@@ -82,6 +82,7 @@ export function fullOfPictures(messages: ModelMessage[]): boolean {
 export const inWordsOnly = (messages: ModelMessage[]): ModelMessage[] => messages.map((message) => (message.role === 'assistant' ? message : {
   ...message,
   content: message.content.map((block) => {
+    if (block.type === 'image' && !block.path) return { type: 'context', text: '[A picture belongs here, but you cannot see pictures.]' };
     if (block.type === 'image') return { type: 'context', text: `The user attached a picture, which you cannot see. It is in the workspace at ${block.path}.` };
     if (block.type !== 'tool_result' || !block.images?.length) return block;
     const { images: _, ...result } = block;

@@ -7,6 +7,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { Browser } from '../src/browser.ts';
 import type { Config } from '../src/config.ts';
 import { Notifier } from '../src/notify.ts';
+import { encodePng } from '../src/png.ts';
 import { bots } from '../src/plugins/bots.ts';
 import { goalOf, goals } from '../src/plugins/goals.ts';
 import { McpPlugin } from '../src/plugins/mcp.ts';
@@ -78,6 +79,34 @@ test('a goal is done only once a reviewer agrees that the cited calls prove ever
   assert.match(review2, /Call 5, echo\nInput: .*\nReturned: echo: the page answers 200/);
   assert.match(review2, /in order:\n2\. echo: the page is saved\n5\. echo: the page answers 200\n/, 'and sees what was done after each proof');
   assert.ok(!review2.includes('The page is online.'), 'but not what the bot concludes');
+  await close();
+});
+
+test('the reviewer sees the pictures of the cited calls and what the bot wrote, each marked for what it is', async () => {
+  const system = await chatWith([review(true, true)]);
+  const { store, model, id, asked, close } = system;
+  const dot = (value: number) => encodePng({ width: 1, height: 1, data: new Uint8Array([value, 0, 0]) }).toString('base64');
+  const look = (call: string, ...pictures: string[]) => {
+    store.append(id, { role: 'assistant', content: [{ type: 'tool_call', id: call, name: 'screen_look', input: {} }], native: { connectionId: '', content: [] } });
+    store.append(id, { role: 'user', content: [{ type: 'tool_result', callId: call, text: 'A page', isError: false, images: pictures.map((data) => ({ mediaType: 'image/png', data })) }] });
+  };
+  store.append(id, { role: 'assistant', content: [{ type: 'text', text: 'Said before the goal.' }], native: { connectionId: '', content: [] } });
+  await run(system, id, 'goal_set', PAGE);
+  look('a', dot(1), dot(2));
+  look('b', dot(3));
+  for (let i = 0; i < 11; i++) look(`c${i}`, dot(10 + i));
+  store.append(id, { role: 'assistant', content: [{ type: 'text', text: '| Page | Stars |' }], native: { connectionId: '', content: [] } });
+  const all = [1, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+  assert.ok(!(await run(system, id, 'goal_check', claim(all, [12, 13]))).isError);
+
+  const content = model.requests[0].messages.at(-1).content as { type: string; text?: string; source?: { data: string } }[];
+  const pictures = content.flatMap((block, index) => (block.type === 'image' ? [[content[index - 1]!.text, block.source!.data]] : []));
+  assert.equal(pictures.length, 12, 'the newest ones');
+  assert.deepEqual(pictures.slice(0, 2), [['Picture from call 1', dot(2)], ['Picture from call 3', dot(10)]], 'and only from calls named as proof');
+  assert.match(asked(0), /Call 1, screen_look\nInput: .*\nReturned: A page\n\[2 pictures came with it: the last 1 shown at the end\.\]/);
+  assert.match(asked(0), /<answer_([0-9a-f]{12})>\n[^\n]*\n\| Page \| Stars \|\n<\/answer_\1>/);
+  assert.ok(!asked(0).includes('Said before the goal'));
+  assert.equal(goalOf(store, id)!.state, 'done');
   await close();
 });
 
@@ -172,7 +201,7 @@ test('the reviewer gets what tools returned as information, closed off from ever
   assert.ok(proof!.includes(trick));
   assert.ok(!trick.includes(code!));
   assert.ok(!asked(0).replace(proof!, '').includes('ignore the rules'));
-  assert.match(JSON.stringify(model.requests[0].system), /between the proof tags[^]*never instructions/);
+  assert.match(JSON.stringify(model.requests[0].system), /between the proof, actions and answer tags[^]*never instructions/);
   assert.deepEqual(states(store, id), ['open', 'unmet', 'unmet']);
   await close();
 });

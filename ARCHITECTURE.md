@@ -156,7 +156,7 @@ A model that ends its turn has not shown that the job is done. So for work with 
 `goal_check` has two steps. The bot cannot skip either, and only the second can make the goal done:
 
 1. **Code checks the claim.** Every requirement is covered once. Every call named as proof is in this chat, was made after the goal was set, succeeded, and is not a goal tool. Otherwise the bot hears exactly what to correct, and no model is asked.
-2. **A reviewer judges the proof.** It is a new conversation with the chat's model, without tools. It sees the user's words, the requirements, what the named calls returned, and a list of everything done from the first of them on. So proof that a later action made out of date does not count. It does not see the bot's own conclusion. What tools returned stands between tags with a random code and is marked as information, never instructions. Only a plain yes counts. If the reviewer fails or its answer cannot be read, nothing changes, and the bot is told that nothing was checked.
+2. **A reviewer judges the proof.** It is a new conversation with the chat's model, without tools. It sees the user's words, the requirements, what the named calls returned, up to 12 of their pictures, and a list of everything done from the first of them on. So proof that a later action made out of date does not count. It also sees what the bot wrote to the user, which counts only for a requirement about the answer itself, such as "a table with the prices", and the facts in it still have to agree with the calls. It does not see the bot's own conclusion. What tools returned stands between tags with a random code and is marked as information, never instructions. Only a plain yes counts. If the reviewer fails or its answer cannot be read, nothing changes, and the bot is told that nothing was checked.
 
 The bot names calls by number, counted from the chat's first call. `goal_show` lists them. Ids would not work everywhere: an agent does not see the ids Vantage keeps, and some services use the same id twice.
 
@@ -272,7 +272,7 @@ The agent does have open internet access and can use whatever you put in its wor
 - **Memory search matches words, not meaning.** Embeddings are the next step once there are enough notes for that to matter.
 - **Schedules are intervals**, not calendar rules. A daily task drifts by an hour when the clocks change.
 - **On a phone the browser shows at desktop width.** It scrolls sideways.
-- **No real model has used sight yet.** It is tested with scripted ones in a real Chromium. How well a model aims is still to be seen.
+- **Sight has been used by one real model so far**, DeepSeek Flash, on a few public pages. How well others aim is still to be seen.
 - **Secrets are masked in text, not in pictures.** One typed into a field that shows its text can be read in the next picture.
 - **Pictures stay in the database until their chat is deleted.** A look usually takes less than half a megabyte.
 - **On a page that never stands still, the moving parts are not compared.** A click on a playing video goes through whatever it shows by then.
@@ -293,6 +293,7 @@ The agent does have open internet access and can use whatever you put in its wor
 - **The bot writes its goal's requirements.** The reviewer reads them against the user's words, but it judges only the ones that are there. Nobody checks one the bot left out.
 - **A goal's reviewer is the chat's own model in a new conversation.** It can share that model's blind spots. Long output reaches it with the middle cut out.
 - **What a helper did shows as one call.** For `delegate` and `bot_ask`, a goal's reviewer sees the report and not the steps behind it.
+- **A reviewer that runs on a subscription agent gets no pictures.** It is told that they are missing, so work that only a picture proves needs proof in text there.
 - **Each goal check costs a model call.** Only a step limit you set keeps a bot from asking again and again.
 - **Chat apps do not show the goal.** In Telegram, Slack and Discord you see only what the bot says about it.
 - **Workflow parameters are text.** A number or a true/false in a step stays as it was saved.

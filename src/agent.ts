@@ -13,7 +13,7 @@ import { Repeats } from './repeats.ts';
 import type { Store } from './store.ts';
 import type { Tasks } from './tasks.ts';
 import type {
-  AgentEvent, AssistantMessage, Delta, Effort, ImageBlock, Message, ModelMessage, Notice, Reply, Session, StoredMessage, Tool, ToolCall, ToolResult,
+  AgentEvent, AssistantMessage, Delta, Effort, ImageBlock, Message, ModelMessage, Notice, Picture, Reply, Session, StoredMessage, Tool, ToolCall, ToolResult,
 } from './types.ts';
 
 const MAX_RESUMES = 3;
@@ -66,6 +66,8 @@ type Run = {
 
 export type ThinkRequest = {
   sessionId: string; connectionId: string; model: string; system: string; prompt: string;
+  /** Pictures that go with the prompt, each after its label. An agent is told that it cannot be shown them. */
+  pictures?: { label: string; picture: Picture }[];
   /** For a model on an API. An agent has its own, and also gets these. */
   tools: Tool[];
   /** Leave out for work that may take as long as it needs. */
@@ -755,17 +757,18 @@ export class Agent {
   // Side conversations
 
   /** A conversation of its own: nothing is added to the session. Returns the final text. */
-  async think({ maxSteps = Infinity, prompt, tools, worker, signal: given, ...request }: ThinkRequest): Promise<string> {
+  async think({ maxSteps = Infinity, prompt, pictures = [], tools, worker, signal: given, ...request }: ThinkRequest): Promise<string> {
     const signal = given ? AbortSignal.any([given, this.#closing.signal]) : this.#closing.signal;
     const run = (call: ToolCall, signal: AbortSignal) => this.#plugins.run(call, { sessionId: request.sessionId, signal, source: worker?.source, waitMs: NO_LIMIT_MS }, tools);
     const repeats = new Repeats();
     const circling = () => new Error('It kept repeating the same step without getting anywhere, so it was stopped.');
     const agent = agentOf(request.connectionId);
-    if (agent) return this.#thinkWithAgent(agent, { prompt, tools, worker, signal, run, repeats, circling, ...request });
+    if (agent) return this.#thinkWithAgent(agent, { prompt: pictures.length ? `${prompt}\n\n[${pictures.map(({ label }) => label).join(', ')}: not shown, because pictures cannot be passed on here.]` : prompt, tools, worker, signal, run, repeats, circling, ...request });
 
     const ask = (messages: ModelMessage[]) => this.#complete({ ...request, tools, messages, signal });
     const task = { type: 'text' as const, text: prompt };
-    let messages: ModelMessage[] = [{ role: 'user', content: [task] }];
+    const shown = pictures.flatMap(({ label, picture }) => [{ type: 'text' as const, text: label }, { type: 'image' as const, path: '', ...picture }]);
+    let messages: ModelMessage[] = [{ role: 'user', content: [task, ...shown] }];
     let tokens = 0;
     for (let step = 0; ; step++) {
       if (this.#isFull(request.connectionId, tokens, messages)) messages = [{ role: 'user', content: [task, { type: 'context', text: await this.#summary(messages, ask) }] }];

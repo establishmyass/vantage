@@ -5,7 +5,7 @@ export type TextBlock = { type: 'text'; text: string };
 export type ContextBlock = { type: 'context'; text: string; label?: string; memoryIds?: number[] };
 /** A picture in base64. The store keeps the bytes of a tool's pictures apart, and `data` is empty until a model needs them. */
 export type Picture = { mediaType: string; data: string };
-/** A picture the user attached. `path` is where it lies in the workspace, for agents that read files instead. */
+/** A picture the user attached. `path` is where it lies in the workspace, for agents that read files instead, and empty for one that is not a file. */
 export type ImageBlock = { type: 'image'; path: string } & Picture;
 /** `error` is set when the model produced arguments that cannot be used; such a call is never run. */
 export type ToolCall = { type: 'tool_call'; id: string; name: string; input: Record<string, unknown>; error?: string };
