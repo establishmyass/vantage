@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import type { Duplex, Readable, Writable } from 'node:stream';
 import { errorText, log } from './log.ts';
 import type { Plugin } from './plugins.ts';
+import { press } from './keys.ts';
 import { launch, moveHome } from './sandbox.ts';
 import { accept, type Peer } from './websocket.ts';
 
@@ -187,12 +188,6 @@ export type Input =
   | { type: 'scroll'; x: number; y: number; dx?: number; dy: number }
   | { type: 'key'; key: string; code?: string; modifiers?: number }
   | { type: 'text'; text: string };
-
-/** Keys that need their Windows key code for pages to see them. Printable ones carry their own text. */
-const KEYS: Record<string, number> = {
-  Enter: 13, Backspace: 8, Tab: 9, Escape: 27, Delete: 46, Home: 36, End: 35, PageUp: 33, PageDown: 34,
-  ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, ' ': 32,
-};
 
 export class Browser {
   readonly events = new EventEmitter<{ changed: []; frame: [Frame]; returned: [] }>().setMaxListeners(0);
@@ -446,13 +441,7 @@ export class Browser {
       return void await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount });
     }
     if (event.type === 'text') return void await send('Input.insertText', { text: event.text });
-    const modifiers = event.modifiers ?? 0;
-    // Ctrl or Cmd with a letter is a shortcut, not text.
-    const text = event.key.length === 1 && !(modifiers & 6) ? event.key : event.key === 'Enter' ? '\r' : undefined;
-    const keyCode = KEYS[event.key] ?? (event.key.length === 1 ? event.key.toUpperCase().charCodeAt(0) : 0);
-    const common = { key: event.key, code: event.code ?? '', modifiers, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
-    await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...common, ...(text && { text, unmodifiedText: text }) });
-    await send('Input.dispatchKeyEvent', { type: 'keyUp', ...common });
+    for (const stroke of press(event.key, event.modifiers, event.code)) await send('Input.dispatchKeyEvent', stroke);
   }
 
   async navigate(address: string): Promise<void> {
