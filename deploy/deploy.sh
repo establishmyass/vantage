@@ -4,7 +4,7 @@
 #
 #   VANTAGE_SSH='ssh -i ~/.ssh/key root@server' VANTAGE_DOMAIN=vantage.example.com deploy/deploy.sh
 #
-# The installer ends by printing the access token. VANTAGE_2FA=off passes through to it.
+# The installer ends by printing the access token. VANTAGE_2FA=off passes through to it, and counts only on a first install.
 set -euo pipefail
 : "${VANTAGE_SSH:?Set VANTAGE_SSH to the command that opens a root shell on the server}"
 podman=${PODMAN:-podman}

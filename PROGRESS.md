@@ -42,13 +42,17 @@ Last updated 2026-12-22. The design and its reasons are in [ARCHITECTURE.md](ARC
 
 ## Checked on a live server
 
-The latest release, installed over the previous one with the one-line installer on Ubuntu 26.04:
+The release of 2026-12-22, installed with the one-line installer on a fresh Ubuntu 26.04:
 
-- The update kept the settings and two-step sign-in: the persona picked at setup became the first bot, Amadeus. The live server holds no chats yet, so none were there to keep. The service came back healthy with no errors in its log.
-- In a container from the image it built, with production's privileges, all 110 tests passed and none were skipped. That includes the real browser over its pipe with no port open, CAPTCHA pages answered through a stand-in service, and a passkey added and used in Chromium.
-- Over public HTTPS, the browser's live view, speech in both directions, passkeys, workflows, bots and the CAPTCHA settings all refused a visitor who was not signed in. An unknown webhook got 404. Passkey sign-in offered the site's own name as the one its passkeys belong to.
-- The browser's profile from before it had a user of its own, 462 files, still sits in the MCP user's home. It moves on the browser's first start, which needs the owner to use it. The move itself passed in the production image, on a profile made for the test.
-- Not checked live: anything that needs a model, since none was reachable for this run, and anything behind the owner's own sign-in.
+- It built and started in about three minutes, healthy, with a certificate, and with no warning or error in its log.
+- With two-step sign-in off, the page asked for the access token alone. A wrong token was refused. Chats, bots, settings, secrets, pictures, the live view and the event stream all refused a visitor who was not signed in, and an unknown webhook got 404.
+- Signed in, the app answered. Its Chromium started inside the read-only container as a user of its own, opened a page after taking control, and showed it in the live view. After signing out, the same login was refused.
+- Not checked live: goals and what the bot does with a picture, since both need a model.
+
+The release before it, installed over an older one:
+
+- The update kept the settings and two-step sign-in. The persona picked at setup became the first bot.
+- Over public HTTPS, speech in both directions, passkeys, workflows and the CAPTCHA settings refused a visitor who was not signed in. Passkey sign-in offered the site's own name as the one its passkeys belong to.
 
 With a local open model (Qwen4 35B-A3B, reached through an SSH tunnel) driving a throwaway instance built from the image the installer builds:
 
