@@ -1,6 +1,6 @@
 # Progress
 
-Last updated 2026-12-18. The design and its reasons are in [ARCHITECTURE.md](ARCHITECTURE.md).
+Last updated 2026-12-22. The design and its reasons are in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## Done
 
@@ -14,7 +14,7 @@ Last updated 2026-12-18. The design and its reasons are in [ARCHITECTURE.md](ARC
 | Permission modes and one approval queue | Built and tested |
 | No step or time limit, background work, loop detection, optional limits | Built and tested |
 | Memory, schedules, shell, MCP servers | Built and tested |
-| Web app, near-black or white, its own typeface, a face for each bot that shows its state, a start page that reports | Built. Checked in Chromium at desktop and phone sizes, with every text at WCAG AA contrast or better |
+| Web app, near-black or white, its own typeface, a face for each bot that shows its state, a start page that reports | Built. Checked in Chromium at desktop and phone sizes in both themes, with every text at WCAG AA contrast or better |
 | Web search and reading, one mailbox, skills, alerts from the bot | Built and tested. Each ran on a live server with a local model |
 | Add-ons: browser, Alpaca trading, Stripe, GitHub | Built. Browser and trading ran on a live server. Stripe and GitHub only as configuration |
 | Sign-in with the access token and a code from an authenticator app, recovery codes, slower guessing | Built and tested |
@@ -34,9 +34,11 @@ Last updated 2026-12-18. The design and its reasons are in [ARCHITECTURE.md](ARC
 | Workflows: a chore saved once runs again step by step without a model | Built. Tested with a scripted model only |
 | Several bots, each with its own character, model, permissions, tools and memory, that hand work to each other | Built. Tested with scripted models only |
 | Passkeys as a second way to sign in | Built. Tested with a software authenticator and Chromium's virtual one |
-| A quieter look, in the manner of a system app | Built. Checked in Chromium at desktop and phone sizes in both themes, every text at WCAG AA contrast or better |
+| Sight of the shared browser: pictures, and mouse and keyboard tied to the picture they were decided on | Built. Tested against real Chromium in the production image, with scripted models only |
+| Goals: done only when tool results prove every requirement and a separate reviewer agrees | Built. Tested with scripted models only |
+| Two-step sign-in can be turned off, and on again, by a command on the server | Built and tested |
 
-110 tests run in the container with the same privileges as production. Three drive the real Chromium in the image.
+152 tests run in a container with the same privileges as production, with the real Chromium.
 
 ## Checked on a live server
 
@@ -104,13 +106,19 @@ Earlier, with the first version: a server reboot, a frozen process, and a backup
 - **Safari and real phones.**
 - **The real APIs of Telegram, Slack and Discord, real sign-ins to Linear, Notion, Sentry, Vercel or Supabase, a real speech service, and a real CAPTCHA service.** Each was tested against a stand-in that follows the published protocol. A real CAPTCHA on a real site was never solved.
 - **Passkeys on a real phone or security key.** Only a software authenticator and Chromium's virtual one were used.
-- **Anything this round built that a model drives.** Live model tests were skipped at the user's request while their GPU is busy. So whether a real model follows the rules for Approve for me, saves a useful workflow, hands work to another bot well, or calls the CAPTCHA tool at the right time is untested. The tests check the plumbing with scripted models.
+- **Whatever a real model has to decide.** No model was used in the last two rounds, at the user's request. How well one aims a click from a picture, writes a goal's requirements or judges their proof is unknown. Whether a real model follows the rules for Approve for me, saves a useful workflow, hands work to another bot well, or calls the CAPTCHA tool at the right time is untested. The tests check the plumbing with scripted models.
+- **Pictures with the vendors' own services.** The formats were checked against stand-ins only.
+
+## Known limits
+
+- **An alert that a page opens by itself, some time after an action.** Without the browser add-on, the bot cannot see or clear it, and the live view stands still. Take control and open another address. With the add-on on, the bot clears it.
+- **Sight compares the row of a target, not the whole page.** See Sight in ARCHITECTURE.md.
 
 ## Next
 
 The general-purpose platform comes first. Work on making money waits until it is solid.
 
-1. Run the model-driven parts of this round against a real model once the GPU is free: rules, workflows, bots asking bots, and CAPTCHAs.
+1. Run the model-driven parts against a real model: sight, goals, rules, workflows, bots asking bots, and CAPTCHAs.
 2. Sign in to each plan once, and check the usage display against the vendor's own.
 
 Not planned: a smaller image that fetches Chromium on first use. The browser is part of the core, so nearly every install would fetch it anyway, and a download at first use is one more way for it to fail.

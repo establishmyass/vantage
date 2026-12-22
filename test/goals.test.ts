@@ -135,6 +135,30 @@ test('a reviewer that fails, rambles or is unclear leaves the goal open, and the
   await close();
 });
 
+test('work done during the review is work the reviewer did not see, so nothing is decided', async () => {
+  const system = await chatWith([], { tools: [{ ...broken, name: 'delegate' }] });
+  const { store, agent, id, close } = system;
+  await run(system, id, 'goal_set', PAGE);
+  made(store, id, 'look', 'shell', { text: '200 OK' });
+  let during = 'shell';
+  agent.think = async () => {
+    made(store, id, `during-${during}`, during, { text: 'removed' });
+    return review(true, true).text!;
+  };
+  const late = await run(system, id, 'goal_check', claim([1], [1]));
+  assert.ok(late.isError);
+  assert.match(late.text, /did more while this was being checked[^]*2\. shell: during-shell/);
+  assert.deepEqual(states(store, id), ['open', 'open', 'open']);
+
+  during = 'delegate';
+  assert.ok((await run(system, id, 'goal_check', claim([1], [1]))).isError, 'someone else may have done anything');
+
+  during = 'echo';
+  assert.ok(!(await run(system, id, 'goal_check', claim([1], [1]))).isError, 'only looking changes nothing');
+  assert.equal(states(store, id)[0], 'done');
+  await close();
+});
+
 test('the reviewer gets what tools returned as information, closed off from everything else', async () => {
   const system = await chatWith([review(false, false)]);
   const { store, model, id, asked, close } = system;

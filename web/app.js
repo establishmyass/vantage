@@ -290,9 +290,29 @@ function step(title, what, detail, className = '') {
 
 /** The one argument that says most about a call, so the row reads like "shell  ls -la". */
 const gist = (input) => {
-  const value = input.command ?? input.query ?? input.task ?? input.content ?? input.prompt ?? input.url ?? Object.values(input)[0] ?? '';
+  const value = input.command ?? input.query ?? input.task ?? input.content ?? input.prompt ?? input.url ?? input.reason ?? Object.values(input)[0] ?? '';
   return (typeof value === 'string' ? value : JSON.stringify(value)).replace(/\s+/g, ' ').slice(0, 200);
 };
+
+/** A picture in a step. `rings` go where the bot clicked, in the picture's own pixels. */
+function shot(src, alt, rings = []) {
+  const image = el('img', { loading: 'lazy', src, alt });
+  const figure = el('figure', { className: 'shot' }, image);
+  image.onload = () => figure.append(...rings.map(({ x, y }) => {
+    const ring = el('i');
+    ring.style.left = `${(x / image.naturalWidth) * 100}%`;
+    ring.style.top = `${(y / image.naturalHeight) * 100}%`;
+    return ring;
+  }));
+  return figure;
+}
+
+/** What the bot saw when it decided to act, with a ring at each target. */
+function decidedOn({ observation, actions }) {
+  const seen = [...$('transcript').querySelectorAll('.shot[data-picture]')].findLast((item) => item.dataset.picture === observation);
+  const rings = [actions].flat().flatMap((action) => (action?.type === 'drag' ? [action.from, action.to] : action && 'x' in action ? [action] : []));
+  return seen && rings.length > 0 && shot(seen.querySelector('img').src, 'The page before, with a ring where the bot acts', rings);
+}
 
 const FAILED = new Set(['error', 'refusal']);
 
@@ -309,6 +329,7 @@ function addMessage({ id, message }) {
     return;
   }
   let said;
+  let pictures = 0;
   for (const block of message.content) {
     if (block.type === 'text') {
       transcript.append(message.role === 'user' ? el('div', { className: 'user', textContent: block.text }) : said = prose(block.text));
@@ -323,12 +344,18 @@ function addMessage({ id, message }) {
     } else if (block.type === 'tool_call') {
       const row = step(block.name, gist(block.input), JSON.stringify(block.input, null, 2), 'busy');
       row.dataset.call = block.id;
+      if (/(^|__)screen_act$/.test(block.name)) row.append(decidedOn(block.input) || '');
       transcript.append(row);
     } else if (block.type === 'tool_result') {
       const row = transcript.querySelector(`[data-call="${CSS.escape(block.callId)}"]`);
       row?.classList.remove('busy');
       row?.classList.toggle('failed', block.isError);
-      row?.append(el('pre', { textContent: block.text }));
+      row?.append(el('pre', { textContent: block.text }), ...(block.images ?? []).map(() => {
+        const picture = shot(`/api/pictures/${id}/${pictures++}`, 'The page as the tool showed it');
+        // A later step that acts on this picture finds it by the id screen.ts gave it.
+        picture.dataset.picture = block.text.match(/Picture (\w{6}):/)?.[1] ?? '';
+        return picture;
+      }));
     }
   }
   if (said && state.settings.speech) {
@@ -1309,7 +1336,7 @@ const PERSONAS = { amadeus: ['Amadeus', 'Sharp, curious and dry, after the AI in
 /** What each built-in plugin lets a bot do. Installed plugins and add-ons go by their own names. */
 const PLUGINS = {
   memory: 'Memory', routines: 'Routines', shell: 'Commands on the server', web: 'Web search and pages', email: 'Email', skills: 'Skills',
-  secrets: 'Passwords and keys', computer: 'Handing you the browser', notify: 'Alerts to you', delegate: 'Other models', bots: 'Other bots', goals: 'Goals',
+  secrets: 'Passwords and keys', computer: 'Seeing and using the browser, and handing it to you', notify: 'Alerts to you', delegate: 'Other models', bots: 'Other bots', goals: 'Goals',
 };
 /** What to say under a bot once the pane has been drawn again after a change. */
 let botNote;

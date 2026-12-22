@@ -6,6 +6,7 @@ import { McpPlugin, parseMcpConfig } from '../src/plugins/mcp.ts';
 import { memory, recall, saveMemory, searchMemories } from '../src/plugins/memory.ts';
 import { checkDue, fireDue, listRoutines, receiveHook, routines, runNow } from '../src/plugins/routines.ts';
 import { shell } from '../src/plugins/shell.ts';
+import { encodePng } from '../src/png.ts';
 import { secretTools } from '../src/secrets.ts';
 import { Browser, browserTools } from '../src/browser.ts';
 import type { Tool } from '../src/types.ts';
@@ -259,6 +260,9 @@ test('MCP servers run isolated, keep their own secrets, and reconnect', isolated
   assert.equal((await host.run(call('demo__peek', { needle: 'only-for-mcp' }), context())).text, 'seen', 'a server reads its own environment');
   assert.equal((await host.run(call('other__peek', { needle: 'only-for-mcp' }), context())).text, 'unseen', 'and not another server’s');
   assert.ok((await host.run(call('demo__fail', {}), context())).isError);
+  const data = encodePng({ width: 1, height: 1, data: new Uint8Array(3) }).toString('base64');
+  const drawn = await host.run(call('demo__draw', { data }), context());
+  assert.deepEqual([drawn.text, drawn.images], ['Here.', [{ mediaType: 'image/png', data }]]);
   const spy = await host.run(call('shell', { command: 'for p in /proc/[0-9]*; do cat $p/environ; done 2>/dev/null | tr "\\0" "\\n"' }), context());
   assert.doesNotMatch(spy.text, /only-for-mcp/);
 

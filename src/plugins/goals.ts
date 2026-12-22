@@ -68,6 +68,8 @@ type Claim = { number: number; met: boolean; proof?: number[]; why?: string };
 type Verdict = { met: boolean; why: string };
 
 /** An agent such as Claude Code reaches Vantage's tools under a longer name. */
+/** They ask nothing themselves, but hand work to others that may change anything. */
+const HANDS_ON = ['workflow_run', 'delegate', 'bot_ask'];
 const OWN_TOOL = /(^|\W|_)goal_(set|show|check|drop)$/;
 
 export const prepareGoals = (store: Store): void => store.migrate('goals', MIGRATIONS);
@@ -318,6 +320,10 @@ export const goals: Plugin = {
           const done = judged.every(isMet);
           store.transaction(() => {
             if (openGoal(sessionId).id !== goal.id) throw new Error('This goal was replaced while it was being checked.');
+            // The bot may have worked on during a long review, and the reviewer saw none of that.
+            const harmless = new Set(agent.tools(sessionId).filter((tool) => tool.safe && !HANDS_ON.includes(tool.name)).map((tool) => tool.name));
+            const later = callsIn(store.messages(sessionId)).slice(calls.length).filter((call) => !OWN_TOOL.test(call.tool) && !harmless.has(call.tool));
+            if (later.length) throw new Error(`You did more while this was being checked, so the proof may be out of date and nothing was decided:\n${later.map(callLine).join('\n')}\nLook at the result again, then call goal_check and wait for its answer.`);
             for (const { number, state, reason, calls } of judged) {
               store.db.prepare('UPDATE goal_requirements SET state = ?, reason = ?, calls = ? WHERE goal_id = ? AND number = ?').run(state, reason, JSON.stringify(calls), goal.id, number);
             }

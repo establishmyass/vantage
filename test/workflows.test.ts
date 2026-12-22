@@ -33,6 +33,15 @@ async function until(check: () => boolean, what: string): Promise<void> {
   assert.ok(check(), `waited for ${what}`);
 }
 
+test('what was done on a picture of a page cannot be saved, since the page may look different next time', async () => {
+  const { store, host, close } = await kernel({ tools: [{ ...act([]), name: 'screen_act' }], plugins: [(host) => workflows(host, alerts([]))] });
+  const session = store.createSession('', '');
+  made(store, session.id, [{ id: 'a', name: 'screen_act', input: { value: 'x' } }]);
+  const saved = await host.run(call('workflow_save', { name: 'pay', description: 'Pays', calls: ['a'], params: [] }), context(session.id));
+  assert.ok(saved.isError && /cannot run again without you/.test(saved.text), saved.text);
+  await close();
+});
+
 test('the bot saves a chore from calls it made, and it runs again with new values and no model in between', async () => {
   const ran: string[] = [];
   const save = (calls: string[], params: unknown[] = []) => ({ name: 'workflow_save', input: { name: 'greet', description: 'Greets someone and mails them the report', calls, params } });

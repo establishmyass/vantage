@@ -194,6 +194,7 @@ export const workflows = (host: PluginHost, notifier: Pick<Notifier, 'alert'>): 
             // An agent reaches Vantage's own tools under this prefix.
             const tool = call.name.replace(/^mcp__vantage__/, '');
             if (!tools.has(tool) || tool.startsWith('workflow_')) throw new Error(`Call "${id}" used ${tool}, which a workflow cannot run. Only Vantage's own tools can, and not the workflow tools.`);
+            if (tool === 'screen_act') throw new Error(`Call "${id}" acted on what one picture of the page showed, so it cannot run again without you. Use the browser add-on’s tools for a step in a workflow.`);
             if (failed.get(id) !== false) throw new Error(`Call "${id}" (${tool}) did not succeed, so it cannot be a step.`);
             return { tool, input: call.input };
           });

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { Mode } from './permissions.ts';
 import type { Persona } from './persona.ts';
 import type { Vault } from './vault.ts';
-import type { ImageBlock, Message, Protocol, Session, StoredMessage, ToolSpec, Usage } from './types.ts';
+import type { ImageBlock, Message, Picture, Protocol, Session, StoredMessage, ToolSpec, Usage } from './types.ts';
 
 /** Append-only: to change the schema, add an entry. `PRAGMA user_version` records how many have run. */
 export const MIGRATIONS = [
@@ -94,6 +94,24 @@ export const MIGRATIONS = [
   `,
 ];
 
+/** The pictures in a message's tool results, counted from its first. Apart from the messages, so that reading a long chat stays quick. */
+const PICTURES = [`
+  CREATE TABLE pictures (
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    n INTEGER NOT NULL,
+    media_type TEXT NOT NULL,
+    data BLOB NOT NULL,
+    PRIMARY KEY (message_id, n)
+  ) STRICT;
+`];
+
+/** The message with each picture in its tool results changed. */
+function withPictures(message: Message, change: (picture: Picture, n: number) => Picture): Message {
+  if (message.role !== 'user') return message;
+  let n = 0;
+  return { ...message, content: message.content.map((block) => (block.type === 'tool_result' && block.images ? { ...block, images: block.images.map((picture) => change(picture, n++)) } : block)) };
+}
+
 export type Connection = {
   id: string;
   label: string;
@@ -155,6 +173,7 @@ export class Store {
     this.#vault = vault;
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;');
     this.migrate('main', MIGRATIONS);
+    this.migrate('pictures', PICTURES);
   }
 
   /**
@@ -271,7 +290,7 @@ export class Store {
     for (const { body } of rows) {
       const message = JSON.parse(body) as Message;
       const said = message.role === 'notice' ? undefined : message.content.findLast((block) => block.type === 'text' && block.text.trim());
-      if (said?.type === 'text') return said.text.replace(/[*_`#|>]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      if (said?.type === 'text') return said.text.replace(/[*`#|>]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
     }
     return '';
   }
@@ -349,12 +368,16 @@ export class Store {
 
   // Messages
 
-  append(sessionId: string, message: Message): StoredMessage {
+  /** Returns the message as it is kept, with its pictures' bytes set aside. */
+  append(sessionId: string, given: Message): StoredMessage {
     const at = Date.now();
+    const pictures: Picture[] = [];
+    const message = withPictures(given, (picture) => { pictures.push(picture); return { ...picture, data: '' }; });
     return this.transaction(() => {
       const { lastInsertRowid } = this.db
         .prepare('INSERT INTO messages (session_id, at, body) VALUES (?, ?, ?)')
         .run(sessionId, at, JSON.stringify(message));
+      pictures.forEach(({ mediaType, data }, n) => this.db.prepare('INSERT INTO pictures VALUES (?, ?, ?, ?)').run(lastInsertRowid, n, mediaType, Buffer.from(data, 'base64')));
       this.db.prepare('UPDATE sessions SET updated_at = ? WHERE id = ?').run(at, sessionId);
       return { id: Number(lastInsertRowid), at, message };
     });
@@ -371,6 +394,16 @@ export class Store {
   contextMessages(sessionId: string): StoredMessage[] {
     const row = this.db.prepare('SELECT context_from FROM sessions WHERE id = ?').get(sessionId);
     return this.messages(sessionId, Number(row?.context_from ?? 0));
+  }
+
+  /** One picture out of a message's tool results. */
+  picture(messageId: number, n: number): { mediaType: string; bytes: Uint8Array } | undefined {
+    return this.db.prepare('SELECT media_type AS mediaType, data AS bytes FROM pictures WHERE message_id = ? AND n = ?').get(messageId, n) as { mediaType: string; bytes: Uint8Array } | undefined;
+  }
+
+  /** The message with its pictures' bytes, as a model needs it. */
+  withPictures({ id, message }: StoredMessage): Message {
+    return withPictures(message, (picture, n) => ({ ...picture, data: Buffer.from(this.picture(id, n)?.bytes ?? []).toString('base64') }));
   }
 
   /** Starts a new context window holding only `message`. Older messages stay in the transcript. */

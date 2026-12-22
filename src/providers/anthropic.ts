@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import type { AssistantMessage, Credentials, ModelMessage, Provider, Reply } from '../types.ts';
+import type { AssistantMessage, Credentials, ModelMessage, Picture, Provider, Reply, ToolResult } from '../types.ts';
 import { ProviderError, toProviderError } from './errors.ts';
 
 type Beta = Anthropic.Beta.Messages.BetaContentBlock;
@@ -13,13 +13,24 @@ const connect = (creds: Credentials) =>
 /** Ids from other providers may hold characters this API rejects. Its own ids pass through unchanged. */
 const safeId = (id: string) => id.replace(/[^\w-]/g, '_');
 
+const toImage = ({ mediaType, data }: Picture) => ({ type: 'image' as const, source: { type: 'base64' as const, media_type: mediaType as 'image/png', data } });
+
+function toResult({ callId, text, images = [], isError }: ToolResult): BetaParam {
+  return {
+    type: 'tool_result', tool_use_id: safeId(callId),
+    content: images.length ? [{ type: 'text', text }, ...images.map(toImage)] : text,
+    // The API takes only text in a result marked as an error, so with a picture the words have to say it.
+    is_error: isError && !images.length,
+  };
+}
+
 function toParam(message: ModelMessage, connectionId: string): Anthropic.Beta.Messages.BetaMessageParam | undefined {
   if (message.role === 'user') {
     return {
       role: 'user',
       content: message.content.map((block): BetaParam =>
-        block.type === 'tool_result' ? { type: 'tool_result', tool_use_id: safeId(block.callId), content: block.text, is_error: block.isError }
-        : block.type === 'image' ? { type: 'image', source: { type: 'base64', media_type: block.mediaType as 'image/png', data: block.data } }
+        block.type === 'tool_result' ? toResult(block)
+        : block.type === 'image' ? toImage(block)
         : { type: 'text', text: block.text }),
     };
   }

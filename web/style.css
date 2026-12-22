@@ -19,7 +19,7 @@
   --line: light-dark(rgb(0 0 0 / 7%), rgb(255 255 255 / 7%));
   --edge: light-dark(rgb(0 0 0 / 13%), rgb(255 255 255 / 13%));
   --text: light-dark(#171717, #f3f3f3);
-  --soft: light-dark(#666666, #a0a0a0);
+  --soft: light-dark(#606060, #a0a0a0);
   /* Links and buttons are ink. */
   --accent: var(--text);
   --accent-fill: light-dark(#171717, #f3f3f3);
@@ -160,6 +160,7 @@ time { font-variant-numeric: tabular-nums; }
 .sidebar li .icon svg { width: 14px; height: 14px; }
 .sidebar li:is(:hover, :focus-within) .icon { opacity: 1; }
 .sidebar li:is(:hover, :focus-within) > a { padding-right: 44px; }
+@media (hover: none) { .sidebar li > a { padding-right: 44px; } }
 .plan { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; font-size: 13px; font-variant-numeric: tabular-nums; }
 .plan :is(progress, .reset) { grid-column: 1 / -1; }
 .plan .reset { font-size: 12px; margin-top: -2px; }
@@ -207,7 +208,7 @@ time { font-variant-numeric: tabular-nums; }
 .prose pre:is(:hover, :focus-within) .text-button { opacity: 1; }
 @media (hover: none) { .prose pre .text-button, .sidebar li .icon { opacity: 1; } }
 .prose table { display: block; overflow-x: auto; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
-.prose :is(th, td) { padding: 7px 18px 7px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.prose :is(th, td) { padding: 7px 18px 7px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; min-width: 8ch; overflow-wrap: break-word; }
 .prose th { color: var(--soft); font-weight: 500; }
 
 /* What the bot did, as small lines in the middle, the way a messenger notes who joined. Each opens to show the details. */
@@ -247,6 +248,7 @@ time { font-variant-numeric: tabular-nums; }
 .field:focus-within { border-color: var(--accent-line); }
 .line { display: flex; align-items: flex-end; gap: 6px; }
 .field textarea { flex: 1; min-width: 0; border: 0; background: none; resize: none; padding: 6px 4px; max-height: 40dvh; line-height: 24px; }
+.field textarea:placeholder-shown { white-space: nowrap; overflow: hidden; }
 .field textarea:focus-visible { box-shadow: none; }
 .line .icon-button { width: 36px; height: 36px; border-radius: 50%; }
 .line #attach { background: var(--control); color: var(--text); }
@@ -421,6 +423,7 @@ time { font-variant-numeric: tabular-nums; }
   .app.menu-open .sidebar { transform: none; visibility: visible; box-shadow: var(--float); }
   .app.menu-open .scrim { display: block; position: fixed; inset: 0; z-index: 2; background: var(--scrim); }
   .bar { padding-inline: 10px; }
+  .bar .name input { font-size: 16px; }
   .bar #menu { visibility: visible; }
   .settings { width: 100vw; max-width: none; height: 100dvh; max-height: none; border-radius: 0; padding-top: env(safe-area-inset-top); }
   .panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
@@ -429,6 +432,11 @@ time { font-variant-numeric: tabular-nums; }
   .pane .pair { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before { animation: none !important; transition: none !important; } }
+
+/* What the bot saw, inside its step, with a ring where it clicked. */
+.shot { position: relative; margin: 4px 0 8px; }
+.shot img { display: block; width: 100%; border-radius: 14px; box-shadow: 0 0 0 1px var(--line); }
+.shot i { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border: 2px solid var(--danger); border-radius: 50%; box-shadow: 0 0 0 2px #fff, inset 0 0 0 1px #fff; pointer-events: none; }
 
 /* The chat's goal, folded to one line above the message box. Colour only where something is not met. */
 .goal { font-size: 13px; color: var(--soft); padding: 0 4px 8px; }

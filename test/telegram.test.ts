@@ -121,6 +121,11 @@ test('the bot answers in Telegram, but only to the account that paired, with car
   assert.equal(pictures.length, 1);
   assert.match((pictures[0] as { path: string }).path, /^uploads\/\d{4}-\d\d-\d\d\/telegram-\d+\.jpg$/);
 
+  const long = permissions.question({ sessionId: chat.id, signal: AbortSignal.timeout(10_000), source: 'Vantage', title: 'Long', detail: 'x'.repeat(3100), options: ['Fine'] });
+  await until(() => sent(OWNER).some((call) => /x\n\nThis is cut here\. Read the other 100 characters in Vantage/.test(call.body.text)), 'a long question that says it is cut');
+  permissions.answer(permissions.waiting()[0]!.id, 'Fine');
+  await long;
+
   assert.equal(notifier.alert({ kind: 'error', title: 'It broke', text: 'details', sessionId: chat.id }), 'sent');
   assert.equal(notifier.alert({ kind: 'waiting', title: 'A question', text: 'q', sessionId: 'other' }), 'sent');
   await until(() => sent(OWNER).some((call) => /Something went wrong\n\nIt broke/.test(call.body.text)), 'the alert');

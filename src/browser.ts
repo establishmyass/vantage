@@ -7,7 +7,9 @@ import { join } from 'node:path';
 import type { Duplex, Readable, Writable } from 'node:stream';
 import { errorText, log } from './log.ts';
 import type { Plugin } from './plugins.ts';
+import { press } from './keys.ts';
 import { launch, moveHome } from './sandbox.ts';
+import { screenTools } from './screen.ts';
 import { accept, type Peer } from './websocket.ts';
 
 /**
@@ -60,9 +62,11 @@ class Cdp {
     return promise;
   }
 
-  on(method: string, handler: Handler): void {
+  /** Returns how to stop listening. */
+  on(method: string, handler: Handler): () => void {
     if (!this.#handlers.has(method)) this.#handlers.set(method, new Set());
     this.#handlers.get(method)!.add(handler);
+    return () => { this.#handlers.get(method)!.delete(handler); };
   }
 
   close(): void {
@@ -91,12 +95,16 @@ class Pipe {
   #pending = new Map<number, { client: Client; id: unknown }>();
   /** Who opened each session, the kernel's own included. */
   #owners = new Map<string, Client>();
+  /** The tab each session is on. */
+  #targets = new Map<string, string>();
   #peers = new Set<Peer>();
   #userHolds: () => boolean;
+  #onFront: (targetId: string) => void;
 
-  constructor(out: Writable, input: Readable, userHolds: () => boolean) {
+  constructor(out: Writable, input: Readable, userHolds: () => boolean, onFront: (targetId: string) => void) {
     this.#out = out;
     this.#userHolds = userHolds;
+    this.#onFront = onFront;
     this.#self = { deliver: (message) => this.kernel.receive(message) };
     this.kernel = new Cdp((message) => this.#send(this.#self, message));
     let parts: Buffer[] = [];
@@ -135,8 +143,14 @@ class Pipe {
     const client = message.sessionId === undefined ? this.#self : this.#owners.get(message.sessionId);
     // A session is announced to its parent before anything else arrives on it, so an unknown one belonged to a client that left.
     if (!client) return;
-    if (message.method === 'Target.attachedToTarget') this.#owners.set(message.params.sessionId, client);
-    if (message.method === 'Target.detachedFromTarget') this.#owners.delete(message.params.sessionId);
+    if (message.method === 'Target.attachedToTarget') {
+      this.#owners.set(message.params.sessionId, client);
+      this.#targets.set(message.params.sessionId, message.params.targetInfo.targetId);
+    }
+    if (message.method === 'Target.detachedFromTarget') {
+      this.#owners.delete(message.params.sessionId);
+      this.#targets.delete(message.params.sessionId);
+    }
     this.#deliver(client, message);
   }
 
@@ -161,11 +175,17 @@ class Pipe {
       const fail = (text: string) => client.deliver({ id: message.id, error: { code: -32000, message: text }, ...(message.sessionId && { sessionId: message.sessionId }) });
       if (message.sessionId !== undefined && this.#owners.get(message.sessionId) !== client) return fail('Session with given id not found.');
       if (this.#userHolds() && USER_ONLY.test(message.method)) return fail('The user has taken control of the browser. Wait until they hand it back.');
+      // The add-on switches tabs this way, and Chromium tells nobody.
+      if (message.method === 'Page.bringToFront') this.#onFront(this.#targets.get(message.sessionId) ?? '');
       this.#send(client, message);
     });
     peer.on('close', () => {
       this.#peers.delete(peer);
-      for (const [sessionId, owner] of this.#owners) if (owner === client) this.#owners.delete(sessionId);
+      for (const [sessionId, owner] of this.#owners) {
+        if (owner !== client) continue;
+        this.#owners.delete(sessionId);
+        this.#targets.delete(sessionId);
+      }
       // Closing its session closes every page session it opened, as a closed connection would.
       void this.kernel.send('Target.detachFromTarget', { sessionId: root }).catch(() => {});
     });
@@ -182,21 +202,30 @@ export type Holder = 'bot' | 'user';
 export type Tab = { id: string; url: string; title: string };
 export type View = { running: boolean; holder: Holder; active: string | null; tabs: Tab[] };
 export type Frame = { data: string };
+/** The tab in front, for as long as something works on it. What it listens for ends with the work. */
+export type Page = {
+  id: string;
+  send: <T = any>(method: string, params?: object) => Promise<T>;
+  on: (method: string, handler: (params: any) => void) => void;
+};
 export type Input =
   | { type: 'click'; x: number; y: number; button?: 'left' | 'right'; count?: number }
   | { type: 'scroll'; x: number; y: number; dx?: number; dy: number }
   | { type: 'key'; key: string; code?: string; modifiers?: number }
   | { type: 'text'; text: string };
 
-/** Keys that need their Windows key code for pages to see them. Printable ones carry their own text. */
-const KEYS: Record<string, number> = {
-  Enter: 13, Backspace: 8, Tab: 9, Escape: 27, Delete: 46, Home: 36, End: 35, PageUp: 33, PageDown: 34,
-  ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, ' ': 32,
-};
+/** The full form of an address someone typed. Only the web opens, not files or the browser's own pages. */
+export function webAddress(address: string): string {
+  const url = /^[a-z][\w+.-]*:/i.test(address) ? address : `https://${address}`;
+  if (!/^https?:/i.test(url) && url !== 'about:blank') throw new Error('Only web addresses open here.');
+  return url;
+}
 
 export class Browser {
   readonly events = new EventEmitter<{ changed: []; frame: [Frame]; returned: [] }>().setMaxListeners(0);
   holder: Holder = 'bot';
+  /** How often the user took it, so work that began before can tell even after they gave it back. */
+  takeovers = 0;
   #dataDir: string;
   #executable: string;
   #process: ChildProcess | undefined;
@@ -241,7 +270,11 @@ export class Browser {
       '--remote-debugging-pipe', ...(this.#userAgent ? [`--user-agent=${this.#userAgent}`] : []), 'about:blank']);
     // DevTools goes over fds 3 and 4. setpriv and sh pass them on as they exec.
     const child = spawn(file, args, { env, cwd, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], detached: true });
-    const pipe = new Pipe(child.stdio[3] as Writable, child.stdio[4] as Readable, () => this.holder === 'user');
+    const pipe = new Pipe(child.stdio[3] as Writable, child.stdio[4] as Readable, () => this.holder === 'user', (targetId) => {
+      if (!this.#tabs.has(targetId) || targetId === this.#active) return;
+      this.#show(targetId);
+      this.events.emit('changed');
+    });
     const cdp = pipe.kernel;
     this.#process = child;
     this.#pipe = pipe;
@@ -417,6 +450,7 @@ export class Browser {
   }
 
   take(): void {
+    this.takeovers++;
     this.holder = 'user';
     this.events.emit('changed');
   }
@@ -446,19 +480,12 @@ export class Browser {
       return void await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button, clickCount });
     }
     if (event.type === 'text') return void await send('Input.insertText', { text: event.text });
-    const modifiers = event.modifiers ?? 0;
-    // Ctrl or Cmd with a letter is a shortcut, not text.
-    const text = event.key.length === 1 && !(modifiers & 6) ? event.key : event.key === 'Enter' ? '\r' : undefined;
-    const keyCode = KEYS[event.key] ?? (event.key.length === 1 ? event.key.toUpperCase().charCodeAt(0) : 0);
-    const common = { key: event.key, code: event.code ?? '', modifiers, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode };
-    await send('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...common, ...(text && { text, unmodifiedText: text }) });
-    await send('Input.dispatchKeyEvent', { type: 'keyUp', ...common });
+    for (const stroke of press(event.key, event.modifiers, event.code)) await send('Input.dispatchKeyEvent', stroke);
   }
 
   async navigate(address: string): Promise<void> {
     if (this.holder !== 'user') throw new Error('Take control of the browser first.');
-    const url = /^[a-z][\w+.-]*:/i.test(address) ? address : `https://${address}`;
-    if (!/^https?:/i.test(url) && url !== 'about:blank') throw new Error('Only web addresses open here.');
+    const url = webAddress(address);
     if (!this.#cast) throw new Error('The browser is not open.');
     await this.#cdp!.send('Page.navigate', { url }, this.#cast.sessionId);
   }
@@ -469,18 +496,32 @@ export class Browser {
     await this.#cdp!.send(step ? 'Runtime.evaluate' : 'Page.reload', step ? { expression: 'history.back()' } : {}, this.#cast.sessionId);
   }
 
-  /** Runs a script in the tab the bot is on, and returns what it gives back. */
-  async evaluate(expression: string): Promise<unknown> {
+  /** Works on the tab in front over a DevTools session of its own. */
+  async page<T>(work: (page: Page) => Promise<T>): Promise<T> {
     const cdp = this.#cdp;
-    if (!cdp || !this.#active) throw new Error('No page is open in the browser.');
-    const { sessionId } = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId: this.#active, flatten: true });
+    const id = this.#active;
+    if (!cdp || !id) throw new Error('No page is open in the browser.');
+    const { sessionId } = await cdp.send<{ sessionId: string }>('Target.attachToTarget', { targetId: id, flatten: true });
+    const stops: (() => void)[] = [];
     try {
-      const { result, exceptionDetails } = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, sessionId);
-      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
-      return result.value;
+      return await work({
+        id,
+        send: (method, params) => cdp.send(method, params, sessionId),
+        on: (method, handler) => void stops.push(cdp.on(method, (params, from) => { if (from === sessionId) handler(params); })),
+      });
     } finally {
+      stops.forEach((stop) => stop());
       await cdp.send('Target.detachFromTarget', { sessionId }).catch(() => {});
     }
+  }
+
+  /** Runs a script in the tab the bot is on, and returns what it gives back. */
+  evaluate(expression: string): Promise<unknown> {
+    return this.page(async ({ send }) => {
+      const { result, exceptionDetails } = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+      if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+      return result.value;
+    });
   }
 
   /** Asks Chromium to quit, so it writes its cookies to disk, and stops it if it does not. */
@@ -508,18 +549,20 @@ function kill(child: ChildProcess): void {
 export const HANDOFF = 'Take over the browser';
 export const DONE = 'Done';
 
-/** Turns the bot's browser tools away while the user holds the browser, and lets the bot hand it to them. */
+/** Sight of the browser and hands on it, both turned away while the user holds it, and a way for the bot to hand it to them. */
 export const browserTools = (browser: Browser): Plugin => ({
   name: 'computer',
   setup({ permissions, agent, store, guard, setTools, onClose }) {
     const refused = new Set<string>();
     onClose(() => browser.close());
+    /** What to tell a chat that wants the browser while the user has it. It hears when they are done. */
+    const held = (sessionId: string) => {
+      refused.add(sessionId);
+      return 'The user has taken control of the browser. Leave it to them: end your turn, or carry on with something else. You will get a message here when they hand it back.';
+    };
     guard(async (call, { sessionId }) => {
-      if (!call.name.startsWith('browser__')) return undefined;
-      if (browser.holder === 'user') {
-        refused.add(sessionId);
-        return 'The user has taken control of the browser. Leave it to them: end your turn, or carry on with something else. You will get a message here when they hand it back.';
-      }
+      if (!/^(browser__|screen_)/.test(call.name)) return undefined;
+      if (browser.holder === 'user') return held(sessionId);
       return browser.ensure().then(() => undefined, (error) => `The browser did not start: ${errorText(error)}`);
     });
     browser.events.on('returned', () => {
@@ -530,7 +573,7 @@ export const browserTools = (browser: Browser): Plugin => ({
       }
       refused.clear();
     });
-    setTools([{
+    setTools([...screenTools(browser, held), {
       name: 'browser_handoff',
       safe: true,
       chatOnly: true,

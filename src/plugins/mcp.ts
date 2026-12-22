@@ -239,10 +239,13 @@ export class McpPlugin implements Plugin {
         run: async (input, { signal }) => {
           const result = await client.callTool({ name: tool.name, arguments: input }, { signal, timeout: CALL_TIMEOUT_MS, resetTimeoutOnProgress: true });
           const text = result.content
-            .map((part) => (part.type === 'text' ? part.text : part.type === 'resource' && 'text' in part.resource ? part.resource.text : `[${part.type} not shown]`))
+            .flatMap((part) => (part.type === 'text' ? [part.text] : part.type === 'image' ? [] : part.type === 'resource' && 'text' in part.resource ? [part.resource.text] : [`[${part.type} not shown]`]))
             .join('\n');
           if (result.isError) throw new Error(text || 'The tool failed without saying why.');
-          return text || (result.structuredContent === undefined ? '' : JSON.stringify(result.structuredContent));
+          return {
+            text: text || (result.structuredContent === undefined ? '' : JSON.stringify(result.structuredContent)),
+            images: result.content.flatMap((part) => (part.type === 'image' ? [{ mediaType: part.mimeType, data: part.data }] : [])),
+          };
         },
       }));
       server.client = client;

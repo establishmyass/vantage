@@ -15,6 +15,8 @@ server.registerTool('peek', { description: 'Whether any process it can read has 
       return false;
     }
   }) ? 'seen' : 'unseen'));
+server.registerTool('draw', { description: 'Draws', inputSchema: z.object({ data: z.string() }) },
+  async ({ data }) => ({ content: [{ type: 'text' as const, text: 'Here.' }, { type: 'image' as const, data, mimeType: 'image/png' }] }));
 server.registerTool('fail', { description: 'Always fails', inputSchema: z.object({}) }, async () => say('it broke', true));
 server.registerTool('quit', { description: 'Exits', inputSchema: z.object({}) }, async () => process.exit(0));
 await server.connect(new StdioServerTransport());
