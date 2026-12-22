@@ -208,6 +208,10 @@ async function start() {
   checkQuota();
 }
 
+// A page left behind may be kept for the Back button, and its stream would hold one of the browser's six connections to us.
+window.addEventListener('pagehide', () => source?.close());
+window.addEventListener('pageshow', (event) => { if (event.persisted && state && $('login').hidden) connect(); });
+
 const checkQuota = () => api('POST', '/agents/check').catch(() => {});
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state && $('login').hidden) checkQuota(); });
 
