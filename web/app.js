@@ -111,6 +111,10 @@ function showLogin() {
   $('app').hidden = true;
   $('login').hidden = false;
   $('token').focus();
+  api('GET', '/login').then(({ twoStep }) => {
+    for (const id of ['code', 'code-label', 'use-recovery']) $(id).hidden = !twoStep;
+    $('code').required = twoStep;
+  }, () => {});
 }
 
 $('use-recovery').onclick = () => {
@@ -1441,10 +1445,11 @@ async function accountPane() {
   const signOut = el('button', { className: 'secondary', textContent: 'Sign out' });
   const passkeys = await api('GET', '/passkeys');
   const name = el('input', { required: true, maxLength: 60, placeholder: 'My phone', autocomplete: 'off' });
-  const code = el('input', { required: true, inputMode: 'numeric', maxLength: 24, placeholder: '123456', autocomplete: 'one-time-code' });
+  const code = el('input', state.settings.twoStep ? { required: true, inputMode: 'numeric', maxLength: 24, placeholder: '123456', autocomplete: 'one-time-code' }
+    : { required: true, type: 'password', autocomplete: 'off' });
   const add = el('button', { className: 'primary', textContent: 'Add a passkey' });
   const addError = el('p', { className: 'error', role: 'alert' });
-  const addPasskey = el('form', {}, el('div', { className: 'pair' }, field('Name', name), field('Code from your authenticator app', code)),
+  const addPasskey = el('form', {}, el('div', { className: 'pair' }, field('Name', name), field(state.settings.twoStep ? 'Code from your authenticator app' : 'Access token', code)),
     el('div', { className: 'actions' }, add), addError);
   addPasskey.onsubmit = working(add, addError, async () => {
     const options = await api('POST', '/passkeys/start', { code: code.value });
@@ -1464,9 +1469,12 @@ async function accountPane() {
   });
   return [
     el('section', { className: 'group' }, el('h3', { textContent: 'Appearance' }), themes, el('p', { textContent: 'Automatic follows this device.' })),
-    el('section', { className: 'group' }, el('h3', { textContent: 'Two-step sign-in' }),
+    el('section', { className: 'group' }, el('h3', { textContent: 'Two-step sign-in' }), ...(state.settings.twoStep ? [
       el('p', { textContent: `On. Signing in takes the access token and a code from your authenticator app. ${left} of 10 recovery codes left${left < 3 ? ', so make new ones soon' : ''}.` }),
-      el('p', {}, 'For a new or lost phone, or new recovery codes, run this on the server: ', el('code', { textContent: 'as-vantage podman exec -it vantage node src/setup.ts --new-2fa' }))),
+      el('p', {}, 'For a new or lost phone, or new recovery codes, run this on the server: ', el('code', { textContent: 'as-vantage podman exec -it vantage node src/setup.ts --new-2fa' })),
+    ] : [
+      el('p', {}, el('strong', { textContent: 'Off.' }), ' Anyone who has the access token can sign in. To ask for a code from an authenticator app as well, run this on the server: ', el('code', { textContent: 'as-vantage podman exec -it vantage node src/setup.ts --new-2fa' })),
+    ])),
     (passkeysWork || passkeys.length > 0) && el('section', { className: 'group' }, el('h3', { textContent: 'Passkeys' }),
       el('p', { textContent: 'Sign in with your fingerprint, face or screen lock instead of the access token and code. Removing one also signs out your other browsers.' }),
       ...removable(passkeys, (key) => [key.name, `Added ${when(key.createdAt)}${key.usedAt ? `, last used ${when(key.usedAt)}` : ''}`], 'Remove', '/passkeys', 'None yet.'),

@@ -32,6 +32,8 @@ It asks for the domain, builds the image, gets a certificate through [Caddy](htt
 
 Once signed in, add a passkey under Settings, Account, and sign in with your fingerprint, face or screen lock from then on. Adding one asks for a code from the authenticator app.
 
+To sign in with the access token alone, install with `VANTAGE_2FA=off`, or turn two-step sign-in off later with the command under [Run it](#run-it). Anyone who gets the token then gets in, so turn it back on when you can.
+
 It also sets up the server: a firewall that lets in SSH, HTTP and HTTPS only, automatic security updates, and kernel settings that ignore redirects and source routing. Rules you already had stay, and it lists them. SSH is left as it is. If it takes passwords, the installer says so, and the firewall turns away an address that keeps trying. Set `VANTAGE_FIREWALL=off` if you manage the firewall yourself.
 
 Run the same line again to update. Your data and settings stay, and if the new version does not start, the previous one is put back. To install without questions, set `VANTAGE_DOMAIN` first. The top of [install.sh](install.sh) lists the other settings.
@@ -105,7 +107,8 @@ All on the server. `as-vantage` runs a command as the user that owns the contain
 
 ```sh
 as-vantage podman exec -it vantage node src/setup.ts --credentials     # the access token, and two-step sign-in if it is not set up
-as-vantage podman exec -it vantage node src/setup.ts --new-2fa         # a new phone, or new recovery codes
+as-vantage podman exec -it vantage node src/setup.ts --new-2fa         # a new phone, new recovery codes, or two-step sign-in on again
+as-vantage podman exec -it vantage node src/setup.ts --no-2fa          # two-step sign-in off: the access token alone signs in
 as-vantage podman exec -it vantage node src/setup.ts                   # the setup questions again
 as-vantage podman logs -f vantage
 as-vantage systemctl --user restart vantage

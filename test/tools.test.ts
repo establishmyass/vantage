@@ -16,6 +16,7 @@ import { saveVoice, transcribe, voiceView } from '../src/voice.ts';
 import { Readable } from 'node:stream';
 import { fakeModel, kernel, tempDir, texts } from './support.ts';
 
+const isolated = process.getuid?.() === 0 ? {} : { skip: 'needs to start as root, as it does in the container' };
 const call = (name: string, input: Record<string, unknown>) => ({ type: 'tool_call' as const, id: 'c1', name, input });
 const context = (sessionId = 's') => ({ sessionId, signal: new AbortController().signal });
 
@@ -218,7 +219,7 @@ test('email says what to do when no mailbox is set up, and a wrong server fails 
   await assert.rejects(checkAccount({ address: 'a@b.c', user: 'a@b.c', password: 'x', imapHost: '127.0.0.1', imapPort: port, smtpHost: '127.0.0.1', smtpPort: port }), /^Error: IMAP: /);
 });
 
-test('uploads land in the workspace as the agent’s files, never overwrite, and cannot climb out', async () => {
+test('uploads land in the workspace as the agent’s files, never overwrite, and cannot climb out', isolated, async () => {
   const dir = tempDir();
   chmodSync(dir, 0o755);
   prepareFolders(dir);

@@ -287,6 +287,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       lastConnectionId: store.setting('last_connection'),
       lastModel: store.setting('last_model'),
       auto: store.setting('auto_model') !== 'off',
+      twoStep: twoFactor.state !== 'off',
       recoveryCodes: twoFactor.recoveryLeft(),
       alerts: notifier.view(),
       voice: !!voiceSetup(store),
@@ -587,10 +588,12 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       const wait = Math.max(throttle.wait(address), throttle.wait('token'));
       if (wait) throw tooMany(wait);
       // A passkey outlives the cookie, so a stolen cookie alone must not be enough to add one.
-      if (!twoFactor.verify(text(body, 'code'))) {
+      const off = twoFactor.state === 'off';
+      const proof = text(body, 'code');
+      if (!(off ? timingSafeEqual(sha256(proof), accessHash) : twoFactor.verify(proof))) {
         throttle.fail(address);
         throttle.fail('token');
-        throw new HttpError(403, 'The code is not right.');
+        throw new HttpError(403, `The ${off ? 'access token' : 'code'} is not right.`);
       }
       return passkeys.creationOptions(origin);
     }],
@@ -703,6 +706,8 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
       }
       return json(202, { accepted: true });
     }
+    // The sign-in page asks for a code only where one is needed.
+    if (request.method === 'GET' && url.pathname === '/api/login') return json(200, { twoStep: twoFactor.state !== 'off' });
     // The only place a browser gets signed in: with the token and a code, or with a passkey.
     const login = request.method === 'POST' && /^\/api\/login(\/passkey(\/start)?)?$/.exec(url.pathname);
     if (login) {
@@ -721,16 +726,17 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
           throw new HttpError(401, errorText(error));
         }
       } else {
-        if (!twoFactor.enabled) throw new HttpError(403, 'Two-step sign-in is not set up yet. On the server, run: as-vantage podman exec -it vantage node src/setup.ts --credentials');
+        if (twoFactor.state === 'unset') throw new HttpError(403, 'Two-step sign-in is not set up yet. On the server, run: as-vantage podman exec -it vantage node src/setup.ts --credentials');
         const tokenRight = timingSafeEqual(sha256(text(body, 'token')), accessHash);
-        if (!tokenRight || !twoFactor.verify(text(body, 'code'))) {
+        const off = twoFactor.state === 'off';
+        if (!tokenRight || !(off || twoFactor.verify(text(body, 'code')))) {
           throttle.fail(address);
           if (tokenRight) {
             // Whoever this is has the token. Slow everyone down, and tell the owner.
             throttle.fail('token');
             notifier.alert({ kind: 'security', title: 'Someone used your access token with a wrong code.', text: `From ${address}. If it was not you, make a new access token, as the README says under "A new access token".` });
           }
-          throw new HttpError(401, 'The access token or the code is not right.');
+          throw new HttpError(401, off ? 'The access token is not right.' : 'The access token or the code is not right.');
         }
         throttle.succeed('token');
       }

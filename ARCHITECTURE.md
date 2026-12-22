@@ -204,7 +204,7 @@ Add-ons are entries in the MCP configuration and nothing more. Removing one remo
 From outside in:
 
 1. The firewall lets in SSH, HTTP and HTTPS. Nothing else on the server can be reached.
-2. Signing in takes the access token (256 random bits) and a 6-digit code from an authenticator app. Each code works once. Ten recovery codes, stored hashed, stand in for a lost phone. A browser stays signed in for 30 days, in a cookie that scripts cannot read and other sites cannot send. A new access token or a new authenticator key signs every browser out.
+2. Signing in takes the access token (256 random bits) and a 6-digit code from an authenticator app. Each code works once. Ten recovery codes, stored hashed, stand in for a lost phone. A browser stays signed in for 30 days, in a cookie that scripts cannot read and other sites cannot send. A new access token or a new authenticator key signs every browser out. The code can be turned off, only by a command on the server. The access token and the slower guessing stay, and adding a passkey then takes the token again.
 3. A passkey signs in by itself. The device must check that it is the user (fingerprint, face or PIN), the passkey works for Vantage's own address only, each challenge works once and for 5 minutes, and a passkey whose count goes backwards is refused as a copy. Adding one takes a signed-in browser and a fresh code from the authenticator app, so a stolen cookie cannot leave a way back in, and the owner gets an alert. Passkeys stay when the token or the authenticator key changes. Settings, Account lists them, and removing one signs out every other browser.
 4. Each address gets five tries, then waits 1, 2, 4 minutes and longer between them, up to a day. Failed passkeys count too. Once someone has the token but keeps getting the code wrong, everyone waits, and the owner gets an alert with their address. Passkeys are not held up by that, so the owner can still get in. Caddy runs on its own network (pasta), which keeps each visitor's real address, and sets `X-Forwarded-For` itself, dropping any the visitor sent.
 
@@ -239,7 +239,7 @@ The agent does have open internet access and can use whatever you put in its wor
 - **On a phone the browser shows at desktop width.** It scrolls sideways.
 - **Some CAPTCHAs still go to the user.** hCaptcha, which none of the three services lists any more, reCAPTCHA Enterprise, Cloudflare's full-page check, and widgets inside another site's frame. reCAPTCHA v3 is solved without the page's action name and at a score of 0.7, which a strict site may turn down.
 - **Sign-in codes are time-based only.** Counter-based (HOTP) keys and Steam's codes do not work.
-- **Apps without Dynamic Client Registration cannot sign in yet**, Asana and Atlassian among them. A token in the Authorization header still works for apps that take one.
+- **Apps without Dynamic Client Registration take one more step.** The user registers Vantage there by hand and fills in the client ID it gives.
 - **Telegram and Discord show tables as aligned text.** Neither has tables, so they come as a block in a fixed-width font. Wide letters, such as Chinese, push their row out of line.
 - **Discord bots take direct messages only from people who share a server with them.** So the user adds the bot to a server of their own first.
 - **Long replies are cut into pieces** of 4,000 characters in Telegram, 12,000 in Slack and 2,000 in Discord. A code block or table cut in two loses its formatting.
