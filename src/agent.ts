@@ -237,7 +237,11 @@ export class Agent {
         signal.throwIfAborted();
         let session = this.#store.session(sessionId);
         if (!session) return;
-        if (!owed && !this.#store.inbox(sessionId).length && this.#history(sessionId).at(-1)?.role !== 'user') break;
+        if (!owed && !this.#store.inbox(sessionId).length && this.#history(sessionId).at(-1)?.role !== 'user') {
+          // A plugin may have a reason to carry on, such as a goal that is still open.
+          this.#plugins.turnEnded(sessionId);
+          if (!this.#store.inbox(sessionId).length) break;
+        }
         if (!(await this.#checkIn(sessionId, run))) break;
         try {
           if (session.auto && !session.connectionId) session = await this.#route(session, signal);
