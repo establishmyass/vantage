@@ -63,6 +63,10 @@ async function play(session: string, text: string, context: acp.AgentContext): P
   } else if (task.includes('LIMIT') && !existsSync(`${home}/limited`)) {
     writeFileSync(`${home}/limited`, '');
     throw new acp.RequestError(-32003, 'Quota exceeded', { resetsAt: new Date(Date.now() + 300).toISOString() });
+  } else if (task.includes('PICTURE')) {
+    const toolCallId = await begin('look');
+    await send({ sessionUpdate: 'tool_call_update', toolCallId, status: 'completed', rawOutput: [{ type: 'text', text: 'A dot.' }, { type: 'image', data: task.split(' ').at(-1)!, mimeType: 'image/png' }] });
+    await say('I saw it.');
   } else if (task.includes('WAIT')) {
     await say('Waiting. ');
     const heard = await Promise.race([steered, cancelled]);

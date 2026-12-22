@@ -31,7 +31,7 @@ import { NAME, type Secrets } from './secrets.ts';
 import { slackSetup } from './slack.ts';
 import type { Bot, Store } from './store.ts';
 import type { Tasks } from './tasks.ts';
-import type { AgentEvent, Protocol } from './types.ts';
+import type { AgentEvent, Protocol, StoredMessage } from './types.ts';
 
 const COOKIE = 'vantage_login';
 const LOGIN_DAYS = 30;
@@ -71,6 +71,11 @@ const FILES: Record<string, string> = {
   '/vendor/marked.js': join(dirname(require.resolve('marked')), 'marked.esm.js'),
   '/vendor/purify.js': join(dirname(require.resolve('dompurify')), 'purify.es.mjs'),
 };
+
+/** A message without the bytes of its pictures, which the page loads by their address when it shows them. */
+const light = (stored: StoredMessage): StoredMessage => (stored.message.role !== 'user' ? stored : {
+  ...stored, message: { ...stored.message, content: stored.message.content.map((block) => (block.type === 'image' ? { ...block, data: '' } : block)) },
+});
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest();
 
@@ -615,7 +620,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
   function stream(request: IncomingMessage, response: ServerResponse, sessionId: string | null): void {
     response.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
     const send = (event: string, data: unknown) => response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    const onSession = (id: string, event: AgentEvent) => { if (id === sessionId) send('session', event); };
+    const onSession = (id: string, event: AgentEvent) => { if (id === sessionId) send('session', event.type === 'message' ? { ...event, message: light(event.message) } : event); };
     const onSessions = () => send('sessions', store.sessions());
     const onApprovals = () => send('approvals', permissions.waiting());
     const onTasks = () => send('tasks', tasks.running());
@@ -623,7 +628,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     for (const start of [onSessions, onApprovals, onTasks, onAgents]) start();
     if (sessionId) {
       const { partial, status, since } = agent.live(sessionId) ?? { partial: { text: '', thinking: '' }, status: { text: '' } };
-      send('snapshot', { sessionId, messages: store.messages(sessionId), running: agent.isRunning(sessionId), partial, status, since });
+      send('snapshot', { sessionId, messages: store.messages(sessionId).map(light), running: agent.isRunning(sessionId), partial, status, since });
       agent.events.on('session', onSession);
     }
     agent.events.on('sessions', onSessions);
@@ -782,6 +787,13 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
         'content-disposition': `${picture ? 'inline' : 'attachment'}; filename*=UTF-8''${name}`, 'content-security-policy': "default-src 'none'; sandbox",
       });
       return void streamWorkspaceFile(config.dataDir, path).pipe(response);
+    }
+    const shown = request.method === 'GET' && /^\/api\/pictures\/(\d+)\/(\d+)$/.exec(url.pathname);
+    if (shown) {
+      const picture = store.picture(Number(shown[1]), Number(shown[2]));
+      if (!picture) throw new HttpError(404, 'This picture no longer exists.');
+      response.writeHead(200, { ...HEADERS, 'content-type': picture.mediaType, 'content-length': String(picture.bytes.length), 'cache-control': 'private, no-cache', 'content-security-policy': "default-src 'none'; sandbox" });
+      return void response.end(picture.bytes);
     }
     if (request.method === 'GET' && url.pathname === '/api/browser/stream') {
       response.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });

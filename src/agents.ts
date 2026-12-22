@@ -5,9 +5,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 import * as acp from '@agentclientprotocol/sdk/unstable';
 import { errorText, log } from './log.ts';
+import { takePictures } from './pictures.ts';
 import { ProviderError } from './providers/errors.ts';
 import { launch, run } from './sandbox.ts';
 import type { Store } from './store.ts';
+import type { Picture } from './types.ts';
 
 /**
  * Other vendors' agents, driven over the Agent Client Protocol. Each one is its vendor's own unmodified program,
@@ -177,6 +179,7 @@ export type AgentCall = {
   /** One of Vantage's own tools, which asks for permission itself when it runs. */
   ours: boolean;
   output: string;
+  images: Picture[];
   state: 'open' | 'done' | 'failed';
 };
 
@@ -315,17 +318,24 @@ function toCall(update: Partial<acp.ToolCallUpdate> & { toolCallId: string }, kn
   const name = mcp ?? update.name ?? meta.claudeCode?.toolName ?? known?.name ?? update.kind ?? 'tool';
   // Only fields the agent's own program fills in count here. A title can quote the model, so it proves nothing.
   const ours = known?.ours || name.startsWith('mcp__vantage__');
-  const said = (update.content ?? []).flatMap((part) =>
+  const pictures: Picture[] = [];
+  const content = takePictures(update.content ?? [], pictures) as acp.ToolCallContent[];
+  const said = content.flatMap((part) =>
     part.type === 'content' && part.content.type === 'text' ? [part.content.text]
     : part.type === 'diff' ? [`${part.path}\n${(part.oldText ?? '').split('\n').map((line) => `- ${line}`).join('\n')}\n${part.newText.split('\n').map((line) => `+ ${line}`).join('\n')}`]
     : []).join('\n');
-  const result = update.rawOutput === undefined || update.rawOutput === null ? '' : typeof update.rawOutput === 'string' ? update.rawOutput : JSON.stringify(update.rawOutput, null, 2);
+  // An agent may report the same pictures in both places.
+  const rawPictures: Picture[] = [];
+  const raws = takePictures(update.rawOutput, rawPictures);
+  const result = raws === undefined || raws === null ? '' : typeof raws === 'string' ? raws : JSON.stringify(raws, null, 2);
+  const images = rawPictures.length ? rawPictures : pictures;
   const stream = (update._meta as { terminal_output_delta?: { data?: string }; terminal_output?: { data?: string } } | undefined);
   const streamed = stream?.terminal_output_delta?.data !== undefined ? (known?.output ?? '') + stream.terminal_output_delta.data : stream?.terminal_output?.data;
   return {
     id: update.toolCallId, name, ours, input,
     title: update.title ?? known?.title ?? name,
     output: streamed ?? (result || said || known?.output || ''),
+    images: images.length ? images : known?.images ?? [],
     state: update.status === 'completed' ? 'done' : update.status === 'failed' ? 'failed' : known?.state ?? 'open',
   };
 }

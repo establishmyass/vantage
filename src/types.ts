@@ -3,11 +3,15 @@
 export type TextBlock = { type: 'text'; text: string };
 /** Added by the kernel or a plugin, not typed by the user. Sent to the model, folded away in the UI under `label`. */
 export type ContextBlock = { type: 'context'; text: string; label?: string; memoryIds?: number[] };
+/** A picture in base64. The store keeps the bytes of a tool's pictures apart, and `data` is empty until a model needs them. */
+export type Picture = { mediaType: string; data: string };
 /** A picture the user attached. `path` is where it lies in the workspace, for agents that read files instead. */
-export type ImageBlock = { type: 'image'; mediaType: string; data: string; path: string };
+export type ImageBlock = { type: 'image'; path: string } & Picture;
 /** `error` is set when the model produced arguments that cannot be used; such a call is never run. */
 export type ToolCall = { type: 'tool_call'; id: string; name: string; input: Record<string, unknown>; error?: string };
-export type ToolResult = { type: 'tool_result'; callId: string; text: string; isError: boolean };
+export type ToolResult = { type: 'tool_result'; callId: string; text: string; isError: boolean; images?: Picture[] };
+/** What a tool hands back: words, or words with pictures. */
+export type ToolOutput = string | { text: string; images?: Picture[]; isError?: boolean };
 
 export type Protocol = 'anthropic' | 'responses' | 'chat';
 
@@ -76,7 +80,9 @@ export interface Tool extends ToolSpec {
   paced?: boolean;
   /** True when it only makes sense with the user present, so sub-agents are not offered it. */
   chatOnly?: boolean;
-  run(input: any, context: ToolContext): Promise<string>;
+  /** The call in words, for the person who has to allow it. Without it they see its arguments. Leave nothing out. */
+  describe?(input: any): string;
+  run(input: any, context: ToolContext): Promise<ToolOutput>;
 }
 
 export type Session = {

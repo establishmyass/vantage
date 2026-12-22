@@ -5,6 +5,7 @@ import { Ajv2020, type ValidateFunction } from 'ajv/dist/2020.js';
 import type { Agent } from './agent.ts';
 import { errorText, log } from './log.ts';
 import type { Permissions } from './permissions.ts';
+import { fitPictures } from './pictures.ts';
 import type { Models } from './providers/index.ts';
 import type { Secrets } from './secrets.ts';
 import type { Store } from './store.ts';
@@ -53,8 +54,9 @@ export function clip(text: string, max = MAX_OUTPUT): string {
 
 export type Services = Pick<PluginContext, 'dataDir' | 'store' | 'models' | 'agent' | 'permissions' | 'tasks' | 'secrets'>;
 
-/** What a person needs to see to judge a call: the command itself if that is all there is, or every argument. */
-function spellOut(input: Record<string, unknown>): string {
+/** What a person needs to see to judge a call: the tool's own words, the command itself if that is all there is, or every argument. */
+function spellOut(tool: Tool, input: Record<string, unknown>): string {
+  if (tool.describe) return tool.describe(input);
   const values = Object.values(input);
   return values.length === 1 && typeof values[0] === 'string' ? values[0] : JSON.stringify(input, null, 2);
 }
@@ -187,15 +189,16 @@ export class PluginHost {
       if (!tool.safe) {
         const { sessionId, signal, callId } = context;
         const verdict = await this.#permissions.allow({
-          sessionId, signal, source: context.source ?? 'Vantage', title: tool.name, detail: spellOut(call.input), scope: tool.name, id: callId,
+          sessionId, signal, source: context.source ?? 'Vantage', title: tool.name, detail: spellOut(tool, call.input), scope: tool.name, id: callId,
         });
         if (!verdict.allowed) return result(verdict.reason, true);
       }
       started = Date.now();
       // Filled only now, so the person deciding above saw the names and not the values.
-      const text = await tool.run(this.#secrets.fill(call.input), context);
+      const output = await tool.run(this.#secrets.fill(call.input), context);
       log('info', 'tool.done', { tool: call.name, session: context.sessionId, ms: Date.now() - started });
-      return result(text, false);
+      if (typeof output === 'string') return result(output, false);
+      return fitPictures([{ ...result(output.text || (output.images?.length ? '[picture]' : ''), output.isError ?? false), images: output.images }])[0]!;
     } catch (error) {
       log('warn', 'tool.failed', { tool: call.name, session: context.sessionId, ms: Date.now() - started });
       return result(errorText(error), true);

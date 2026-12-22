@@ -1,12 +1,40 @@
 import { AGENTS, agentOf, connectionOf, type Agents } from '../agents.ts';
 import { errorText, log } from '../log.ts';
+import { inWordsOnly } from '../pictures.ts';
 import type { Credentials, Protocol, Provider } from '../types.ts';
 import type { Connection, Store } from '../store.ts';
 import { anthropic } from './anthropic.ts';
 import { ChatGptAuth, type Endpoints } from './chatgpt.ts';
+import { ProviderError } from './errors.ts';
 import { chat, responses } from './openai.ts';
 
-const PROVIDERS: Record<Protocol, Provider> = { anthropic, responses, chat };
+/**
+ * Lets a model that cannot see go on in a chat with pictures. When a request is turned down and goes through without
+ * them, they were the reason, and from then on that model gets words in their place.
+ */
+function sighted(provider: Provider): Provider {
+  const blind = new Set<string>();
+  return {
+    models: (creds) => provider.models(creds),
+    async complete(creds, request, onDelta) {
+      const model = `${creds.id} ${request.model}`;
+      const words = { ...request, messages: inWordsOnly(request.messages) };
+      if (blind.has(model)) return provider.complete(creds, words, onDelta);
+      try {
+        return await provider.complete(creds, request, onDelta);
+      } catch (error) {
+        const pictures = request.messages.some((message) => message.role === 'user' && message.content.some((block) => block.type === 'image' || (block.type === 'tool_result' && !!block.images?.length)));
+        if (!pictures || !(error instanceof ProviderError) || error.quota || (error.retryable && !/image|vision|multimodal/i.test(error.message))) throw error;
+        const reply = await provider.complete(creds, words, onDelta).catch(() => { throw error; });
+        log('warn', 'model.cannot_see', { model: request.model, error: error.message });
+        blind.add(model);
+        return reply;
+      }
+    },
+  };
+}
+
+const PROVIDERS: Record<Protocol, Provider> = { anthropic: sighted(anthropic), responses: sighted(responses), chat: sighted(chat) };
 
 export type Preset = { id: string; label: string; protocol: Protocol; baseUrl: string };
 

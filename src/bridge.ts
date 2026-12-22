@@ -62,7 +62,12 @@ function serve(grant: Grant) {
     }));
     server.setRequestHandler('tools/call', async ({ params }, { mcpReq }) => {
       const result = await grant.run({ type: 'tool_call', id: randomBytes(8).toString('hex'), name: params.name, input: params.arguments ?? {} }, mcpReq.signal);
-      return { content: [{ type: 'text', text: result.text }], isError: result.isError };
+      const { text, images = [], isError } = result;
+      return {
+        content: [{ type: 'text', text }, ...images.map(({ mediaType, data }) => ({ type: 'image' as const, data, mimeType: mediaType }))],
+        // Anthropic takes only text in a result marked as an error, so with a picture the words have to say it.
+        isError: isError && !images.length,
+      };
     });
     return server;
   });

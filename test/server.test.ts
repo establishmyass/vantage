@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { encodePng } from '../src/png.ts';
 import { stepAt, totp, TwoFactor } from '../src/security.ts';
 import { Store } from '../src/store.ts';
 import { Vault } from '../src/vault.ts';
@@ -103,7 +104,7 @@ test('the whole program: sign-in, chat over the event stream, kill, restart, res
   for (const path of ['/app.js', '/style.css', '/vendor/marked.js', '/vendor/purify.js', '/icon-192.png', '/manifest.webmanifest']) {
     assert.equal((await app.call('GET', path)).status, 200, path);
   }
-  for (const path of ['/../package.json', '/src/main.ts', '/vendor/../app.js/x', '/api/state', '/api/mcp', '/api/events', '/api/browser', '/api/browser/stream']) {
+  for (const path of ['/../package.json', '/src/main.ts', '/vendor/../app.js/x', '/api/state', '/api/mcp', '/api/events', '/api/browser', '/api/browser/stream', '/api/pictures/1/0']) {
     assert.ok([401, 404].includes((await app.call('GET', path)).status), path);
   }
   assert.equal((await app.call('POST', '/api/browser/take')).status, 401);
@@ -128,7 +129,17 @@ test('the whole program: sign-in, chat over the event stream, kill, restart, res
   const session = (await app.call('POST', '/api/sessions', { connectionId: connection.id, model: 'test-model' })).body;
   const shared = new Store(join(dataDir, 'private/vantage.db'), new Vault(MASTER_KEY));
   shared.db.exec(`INSERT INTO workflows (name, description, params, steps, created_at) VALUES ('tidy', 'Lists routines', '[{"name":"who","description":"For whom"}]', '[{"tool":"routine_list","input":{}}]', 0)`);
+  const album = shared.createSession(connection.id, 'test-model').id;
+  const dot = encodePng({ width: 1, height: 1, data: new Uint8Array(3) }).toString('base64');
+  const picture = { mediaType: 'image/png', data: dot };
+  const kept = shared.append(album, { role: 'user', content: [{ type: 'image', path: 'uploads/dot.png', ...picture }, { type: 'tool_result', callId: 'c', text: 'Picture', isError: false, images: [picture] }] }).id;
   shared.db.close();
+  const opened = await app.events(album, (text) => text.includes('uploads/dot.png'));
+  assert.ok(opened.includes('"images"') && !opened.includes(dot), 'a chat opens without the bytes of its pictures');
+  const shown = await app.call('GET', `/api/pictures/${kept}/0`);
+  assert.deepEqual([shown.status, shown.headers.get('content-type'), shown.headers.get('content-length')], [200, 'image/png', String(Buffer.from(dot, 'base64').length)]);
+  assert.match(shown.headers.get('content-security-policy')!, /sandbox/);
+  for (const path of [`${kept}/1`, '99999/0', '1/x']) assert.equal((await app.call('GET', `/api/pictures/${path}`)).status, 404, path);
   assert.deepEqual((await app.call('GET', '/api/workflows')).body.map((workflow: { name: string }) => workflow.name), ['tidy']);
   assert.equal((await app.call('POST', '/api/workflows/9/run', { sessionId: session.id })).status, 404);
   assert.match((await app.call('POST', '/api/workflows/1/run', { sessionId: session.id })).body.error, /Missing: who/);
