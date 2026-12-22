@@ -192,6 +192,7 @@ function caseFor(store: Store, goal: Kept, claims: Claim[], calls: Made[], messa
   const room = Math.min(MAX_PROOF, Math.floor(MAX_PROOFS / cited.length));
   const words = (when: (id: number) => boolean) => wordsOfUser(messages.filter(({ id }) => when(id)).map(({ message }) => message)).join('\n\n');
   const later = words((id) => id > goal.since);
+  const unmet = goal.requirements.filter(({ number }) => !claims.some((claim) => claim.number === number));
   const said = saidIn(messages, goal.since);
   const pictures = picturesOf(store, cited);
   const seen = ({ number, pictures: { length } }: Made) => {
@@ -203,6 +204,7 @@ function caseFor(store: Store, goal: Kept, claims: Claim[], calls: Made[], messa
     `<what_the_person_asked>\n${words((id) => id <= goal.since).slice(-MAX_ASKED)}\n</what_the_person_asked>`,
     ...(later ? [`<what_the_person_said_later>\n${clip(later, MAX_ASKED)}\n</what_the_person_said_later>`] : []),
     `<requirements goal=${JSON.stringify(goal.text)}>\n${claims.map(({ number, proof }) => `${number}. ${goal.requirements[number - 1]!.text} (proof: ${proof!.map((call) => `call ${call}`).join(', ')})`).join('\n')}\n</requirements>`,
+    ...(unmet.length ? [`<not_met>\nAlso required. The assistant itself says these are not met, so give no verdict on them, and do not put them in left_out:\n${unmet.map(({ text }) => `- ${text}`).join('\n')}\n</not_met>`] : []),
     `<proof_${code}>\n${cited.map((call) => `Call ${call.number}, ${call.tool}\nInput: ${clip(JSON.stringify(call.input), Math.floor(room / 4))}\nReturned: ${clip(call.result!.text, room)}${seen(call)}`).join('\n\n')}\n</proof_${code}>`,
     `<actions_${code}>\nEverything the assistant did from the first of these calls on, in order:\n${clip(actions.map(callLine).join('\n'), MAX_ACTIONS)}\n</actions_${code}>`,
     ...(said ? [`<answer_${code}>\nWhat the assistant wrote to the person since then:\n${said}\n</answer_${code}>`] : []),
@@ -264,7 +266,7 @@ export const goals: Plugin = {
       // Together, so a restart neither loses the reminder nor repeats it.
       store.transaction(() => {
         store.db.prepare('UPDATE goals SET reminded_at = ?, reminded_met = ? WHERE id = ?').run(messages.at(-1)?.id ?? 0, met, goal.id);
-        store.enqueue(sessionId, `You ended your turn, but this chat's goal is still open: ${goal.text}\nNot shown to be met yet:\n${open}\nCarry on with what is left, then have it checked with goal_check. If the user no longer wants it, drop it with goal_drop. If something is in your way that you cannot solve, tell the user what it is and end your turn.`, REMINDER);
+        store.enqueue(sessionId, `You ended your turn, but this chat's goal is still open: ${goal.text}\nNot shown to be met yet:\n${open}\nCarry on with what is left, then have it checked with goal_check. If the user no longer wants it, drop it with goal_drop. If something is in your way that you cannot solve, tell the user what it is and end your turn. If you already told them, do not say it again: end with one short line.`, REMINDER);
       });
       log('info', 'goal.reminded', { session: sessionId, met, of: goal.requirements.length });
     });
@@ -395,7 +397,7 @@ export const goals: Plugin = {
         async run({ reason }: { reason: string }, { sessionId }) {
           store.db.prepare("UPDATE goals SET state = 'dropped', note = ? WHERE id = ?").run(secrets.hide(reason), openGoal(sessionId).id);
           show(sessionId);
-          return 'The goal is dropped. It does not count as done, so tell the user where things stand.';
+          return 'The goal is dropped. It does not count as done. Tell the user where things stand, or, if you already did, end with one short line and do not repeat it.';
         },
       },
     ]);

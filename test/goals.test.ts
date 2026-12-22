@@ -126,6 +126,7 @@ test('what the bot left out or weakened is added once, and keeps the goal open',
   assert.match((await run(system, id, 'goal_check', claim([1], [1]))).text, /Requirement 3 is missing/);
   const honest = claim([1], [1]);
   await run(system, id, 'goal_check', { ...honest, requirements: [...honest.requirements, { number: 3, met: false, why: 'The domain does not exist.' }] });
+  assert.match(asked(1), /<not_met>\n[^\n]*\n- Put it online at example\.com\n<\/not_met>/, 'the reviewer knows that it is on the list');
   assert.deepEqual(states(store, id), ['open', 'met', 'met', 'unmet'], 'not done, and nothing is added a second time');
   assert.equal(goalOf(store, id)!.requirements[2]!.reason, 'The domain does not exist.');
 
