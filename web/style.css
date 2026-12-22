@@ -399,3 +399,22 @@ time { font-variant-numeric: tabular-nums; }
   .pane .pair { grid-template-columns: minmax(0, 1fr); }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before { animation: none !important; transition: none !important; } }
+
+/* The chat's goal, folded to one line above the message box. Colour only where something is not met. */
+.goal { font-size: 13px; color: var(--soft); padding: 0 4px 8px; }
+.goal summary { display: flex; align-items: center; gap: 6px; cursor: pointer; list-style: none; }
+.goal summary::-webkit-details-marker { display: none; }
+.goal summary svg { width: 12px; height: 12px; transition: transform .15s; }
+.goal[open] summary svg { transform: rotate(90deg); }
+.goal b { font-weight: 590; white-space: nowrap; }
+.goal .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal[open] .what { white-space: normal; overflow-wrap: anywhere; }
+.goal .count { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.goal.short .count, .goal li.unmet .state { color: var(--warn); }
+.goal ol { list-style: none; padding: 6px 0 0 18px; max-height: 30dvh; overflow-y: auto; }
+.goal li { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; gap: 0 10px; align-items: baseline; padding: 4px 8px 4px 0; }
+.goal li .text { color: var(--text); overflow-wrap: anywhere; }
+.goal li .text-button { margin: -4px 0; }
+.goal .why { grid-column: 2 / -1; overflow-wrap: anywhere; }
+.goal .note { padding: 6px 8px 0 18px; overflow-wrap: anywhere; }
+.goal .note:empty { display: none; }

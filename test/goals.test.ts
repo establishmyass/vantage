@@ -1,9 +1,16 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { Browser } from '../src/browser.ts';
+import type { Config } from '../src/config.ts';
+import { Notifier } from '../src/notify.ts';
 import { bots } from '../src/plugins/bots.ts';
 import { goalOf, goals } from '../src/plugins/goals.ts';
+import { McpPlugin } from '../src/plugins/mcp.ts';
+import { createHttpServer } from '../src/server.ts';
 import type { Store } from '../src/store.ts';
 import type { AgentEvent, Tool } from '../src/types.ts';
 import { echo, fakeModel, kernel, openStore, tempDir, texts, type Kernel, type Scripted } from './support.ts';
@@ -318,4 +325,41 @@ test('one goal at a time, dropping one takes a reason, and a bot without the too
   store.deleteSession(id);
   assert.deepEqual(['goals', 'goal_requirements'].map((table) => store.db.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n), [0, 0], 'a deleted chat takes its goals along');
   await close();
+});
+
+test('the app gets a chat’s goal when it opens the chat, and every change after that', async () => {
+  const system = await chatWith([]);
+  const { store, id } = system;
+  const dataDir = tempDir();
+  const server = createHttpServer({
+    ...system, plugins: system.host, config: { dataDir, accessToken: 'a'.repeat(40), secureCookies: false } as Config,
+    mcp: new McpPlugin(), notifier: new Notifier(store, ''), browser: new Browser(dataDir),
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  store.db.prepare('INSERT INTO logins VALUES (?, ?)').run(createHash('sha256').update('signed-in').digest('hex'), Date.now() + 60_000);
+  const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/events?session=${id}`, { headers: { cookie: 'vantage_login=signed-in' } });
+  const lines = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let text = '';
+  const next = async (event: string, has: string): Promise<any> => {
+    for (;;) {
+      const found = text.split('\n\n').slice(0, -1).find((part) => part.startsWith(`event: ${event}\n`) && part.includes(has));
+      if (found) return JSON.parse(found.slice(found.indexOf('data: ') + 6));
+      text += (await lines.read()).value;
+    }
+  };
+  assert.equal((await next('snapshot', id)).goal, null);
+  await run(system, id, 'goal_set', PAGE);
+  const { goal } = await next('session', '"type":"goal"');
+  assert.deepEqual([goal.text, goal.state, goal.requirements], [PAGE.goal, 'open', PAGE.requirements.map((text, index) => ({ number: index + 1, text, state: 'open', reason: '', calls: [] }))]);
+  await run(system, id, 'goal_drop', { reason: 'Not wanted.' });
+  assert.equal((await next('session', '"dropped"')).goal.note, 'Not wanted.');
+
+  text = '';
+  const again = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/events?session=${id}`, { headers: { cookie: 'vantage_login=signed-in' } });
+  const first = again.body!.pipeThrough(new TextDecoderStream()).getReader();
+  while (!text.includes('event: snapshot') || !text.endsWith('\n\n')) text += (await first.read()).value;
+  assert.equal((await next('snapshot', id)).goal.state, 'dropped', 'a page that is loaded again shows the same');
+  await Promise.all([lines.cancel(), first.cancel()]);
+  server.close();
+  await system.close();
 });

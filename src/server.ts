@@ -21,6 +21,7 @@ import { checkAccount, emailAccount, type Account } from './plugins/email.ts';
 import type { McpPlugin } from './plugins/mcp.ts';
 import { CHANNELS, telegramSetup, type Channel, type Channels, type Notifier } from './notify.ts';
 import { forgetMemory, listMemories } from './plugins/memory.ts';
+import { goalOf, prepareGoals } from './plugins/goals.ts';
 import { deleteRoutine, hookKey, listRoutines, MAX_HOOK_BODY, pauseRoutine, receiveHook, runNow } from './plugins/routines.ts';
 import { deleteWorkflow, getWorkflow, listWorkflows, runWorkflow } from './plugins/workflows.ts';
 import { deleteSkill, listSkills } from './plugins/skills.ts';
@@ -216,6 +217,8 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     store.db.exec('DELETE FROM logins');
     store.setSetting('access_token_hash', accessHash.toString('hex'));
   }
+  // Every chat's snapshot reads them, also when the plugin did not start.
+  prepareGoals(store);
   const twoFactor = new TwoFactor(store);
   // They stay when the token or the authenticator key changes: Settings, Account removes them.
   const passkeys = new Passkeys(store);
@@ -623,7 +626,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     for (const start of [onSessions, onApprovals, onTasks, onAgents]) start();
     if (sessionId) {
       const { partial, status, since } = agent.live(sessionId) ?? { partial: { text: '', thinking: '' }, status: { text: '' } };
-      send('snapshot', { sessionId, messages: store.messages(sessionId), running: agent.isRunning(sessionId), partial, status, since });
+      send('snapshot', { sessionId, messages: store.messages(sessionId), running: agent.isRunning(sessionId), partial, status, since, goal: goalOf(store, sessionId) ?? null });
       agent.events.on('session', onSession);
     }
     agent.events.on('sessions', onSessions);
