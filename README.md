@@ -17,7 +17,7 @@ A personal AI agent that runs around the clock on your own server. You talk to i
 - **Files and secrets.** Attach files and pictures, and download what the bot makes. It uses passwords and keys without seeing them.
 - **Skills.** Four ship with it, and the bot saves its own as it learns.
 - **It tells you.** By Telegram, Slack, Discord, email, webhook or text message, when it waits for your answer, hits an error or gets stuck, and when a routine finds something.
-- **Dark or light.** Blue-black or red on white, following your device unless you pick one.
+- **Dark or light.** A calm messenger, near-black or white, following your device unless you pick one. Each bot has a face of its own, and its eyes show how it is doing: looking about at work, wide open when it waits for you, closed when all is quiet.
 
 How it works: [ARCHITECTURE.md](ARCHITECTURE.md). What has been tested and what has not: [PROGRESS.md](PROGRESS.md).
 

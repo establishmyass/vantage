@@ -1,5 +1,6 @@
 import { marked } from '/vendor/marked.js';
 import DOMPurify from '/vendor/purify.js';
+import { face, looksOf, MARK } from '/faces.js';
 
 // Signing in with ChatGPT returns to 127.0.0.1, and cookies do not cross from localhost, so use one name throughout.
 if (location.hostname === 'localhost') location.replace(location.href.replace('//localhost', '//127.0.0.1'));
@@ -81,6 +82,11 @@ const modelLists = new Map();
 const currentSession = () => sessions.find((session) => session.id === current);
 /** A chat's bot, or the one a new chat would go to: the first, unless the user picks another. */
 const botOf = (session) => state.bots.find((bot) => bot.id === (session ? session.botId : nextBot)) ?? state.bots[0];
+const faceOf = (bot, size, mood) => face(looksOf(state.bots).get(bot.id), size, mood);
+const waitsForYou = (id) => approvals.some((item) => item.sessionId === id);
+const moodOf = (session) => (waitsForYou(session.id) ? 'waiting' : session.running ? 'working' : 'idle');
+/** How things stand over all chats. */
+const moodOfAll = () => (approvals.length ? 'waiting' : sessions.some((session) => session.running) ? 'working' : 'asleep');
 const readyAgents = () => state.agents.filter((agent) => agent.state === 'ready');
 const canChat = () => state.connections.length > 0 || readyAgents().length > 0;
 
@@ -104,6 +110,10 @@ setInterval(() => {
 }, 1000);
 
 // Signing in
+
+$('login-face').append(face(MARK, 88));
+/** Nobody looks while you fill in the token. */
+$('token').oninput = () => { $('login-face').firstChild.dataset.mood = $('token').value ? 'asleep' : 'idle'; };
 
 function showLogin() {
   source?.close();
@@ -197,6 +207,10 @@ async function start() {
   loadModels();
   checkQuota();
 }
+
+// A page left behind may be kept for the Back button, and its stream would hold one of the browser's six connections to us.
+window.addEventListener('pagehide', () => source?.close());
+window.addEventListener('pageshow', (event) => { if (event.persisted && state && $('login').hidden) connect(); });
 
 const checkQuota = () => api('POST', '/agents/check').catch(() => {});
 document.addEventListener('visibilitychange', () => { if (!document.hidden && state && $('login').hidden) checkQuota(); });
@@ -435,6 +449,7 @@ function renderReport() {
   if (!heading) return;
   const working = sessions.filter((session) => session.running);
   const many = (count, one, more) => (count === 1 ? one : `${count} ${more}`);
+  $('report-face').replaceChildren(faceOf(botOf(), 120, moodOfAll()));
   heading.textContent = approvals.length ? `${many(approvals.length, 'One decision waits', 'decisions wait')} for you.`
     : working.length ? `${many(working.length, 'One chat is', 'chats are')} at work.`
     : 'All quiet.';
@@ -446,14 +461,14 @@ function renderReport() {
     working.length && ['At work on ', ...working.flatMap((session, index) => [index ? ', ' : '', link(session.id)]), '.'],
     next && ['The next scheduled run is in ', clock('until', next.nextAt), ', in ', link(next.sessionId), '.'],
     listening > 0 && [`${many(listening, 'One routine waits', 'routines wait')} for a page, mail or a call.`],
-    !approvals.length && !working.length && !active.length && ['Nothing runs and nothing waits for you. Give Vantage its next job below.'],
+    !approvals.length && !working.length && !active.length && [`Nothing runs and nothing waits for you. Give ${botOf().name} its next job below.`],
   ].filter(Boolean);
   $('facts').replaceChildren(...facts.map((parts) => el('p', {}, ...parts)));
 }
 
 function showWelcome() {
   if (canChat()) {
-    $('transcript').replaceChildren(el('div', { className: 'welcome' }, el('h1', { id: 'report' }), el('div', { id: 'facts', className: 'facts' })));
+    $('transcript').replaceChildren(el('div', { className: 'welcome' }, el('div', { id: 'report-face' }), el('h1', { id: 'report' }), el('div', { id: 'facts', className: 'facts' })));
     renderReport();
     api('GET', '/routines').then((list) => {
       routines = list;
@@ -461,7 +476,7 @@ function showWelcome() {
     }, () => {});
     return;
   }
-  $('transcript').replaceChildren(el('div', { className: 'welcome' },
+  $('transcript').replaceChildren(el('div', { className: 'welcome' }, faceOf(botOf(), 120),
     el('h1', { textContent: 'Connect a model to begin' }),
     el('div', { className: 'facts' }, el('p', { textContent: 'Sign in with a Claude, ChatGPT, Grok or Google AI plan, or use an API key.' })),
     el('button', { className: 'primary', type: 'button', textContent: 'Connect a model', onclick: () => openSettings('models') })));
@@ -657,6 +672,25 @@ function route() {
 }
 window.addEventListener('hashchange', () => { if (state) route(); });
 
+/** The bots, large for the one a new chat goes to. A tap on another starts one with it. */
+function renderBots() {
+  const chosen = botOf();
+  const button = (bot, size, mood) => {
+    const node = el('button', { type: 'button', title: `New chat with ${bot.name}`, 'aria-label': `New chat with ${bot.name}` }, faceOf(bot, size, mood));
+    node.onclick = () => {
+      nextBot = bot.id;
+      // A new chat starts on its bot's model.
+      nextModel = undefined;
+      renderSessions();
+      $('new-chat').click();
+    };
+    return node;
+  };
+  const others = state.bots.filter((bot) => bot !== chosen);
+  $('bots').replaceChildren(button(chosen, 76, canChat() ? moodOfAll() : 'idle'), el('p', { textContent: chosen.name }),
+    ...(others.length ? [el('div', {}, ...others.map((bot) => button(bot, 34)))] : []));
+}
+
 function renderSessions() {
   const many = state.bots.length > 1;
   $('sessions').replaceChildren(...sessions.map((session) => {
@@ -666,16 +700,19 @@ function renderSessions() {
       await act(() => api('DELETE', `/sessions/${session.id}`));
       if (session.id === current) location.hash = '';
     };
-    // Chats of the first bot are the usual case, so only the others carry a name.
-    const owner = many && session.botId !== state.bots[0]?.id && state.bots.find((bot) => bot.id === session.botId);
-    const link = el('a', { href: `#/c/${session.id}`, title: session.title }, owner && el('span', { className: 'who', textContent: owner.name }), session.title);
+    const needed = waitsForYou(session.id);
+    const bot = botOf(session);
+    const link = el('a', { href: `#/c/${session.id}`, title: many ? `${bot.name}: ${session.title}` : session.title }, faceOf(bot, 40, moodOf(session)),
+      el('span', { className: 'title', textContent: session.title }),
+      el('span', { className: 'last', textContent: needed ? 'Waiting for you' : session.running ? 'Working…' : session.lastWords || bot.name }));
     if (session.id === current) link.setAttribute('aria-current', 'page');
-    const needed = approvals.some((item) => item.sessionId === session.id);
-    if (needed) link.append(el('span', { className: 'hidden-text', textContent: ' (waiting for you)' }));
     return el('li', { className: `${session.id === current ? 'current' : ''} ${needed ? 'needed' : session.running ? 'running' : ''}` }, link, remove);
   }));
   const session = currentSession();
-  $('title').hidden = !session;
+  renderBots();
+  $('name').hidden = !session;
+  if (session) $('name-face').replaceChildren(faceOf(botOf(session), 26, moodOf(session)));
+  input.placeholder = `Message ${botOf(session).name}`;
   if (session && document.activeElement !== $('title')) $('title').value = session.title;
   document.title = `${approvals.length ? `(${approvals.length}) ` : ''}${session ? `${session.title} · ` : ''}Vantage`;
   if (!current) renderReport();
@@ -1349,7 +1386,7 @@ async function botsPane() {
     el('p', { textContent: 'Each bot has its own name, character, instructions, model, permissions, tools and memory. What they learn about you, they share. Bots can hand work to each other. New chats go to the first one unless you pick another, and Telegram, Slack and Discord always do.' }),
     el('section', {},
       ...state.bots.map((bot, index) => el('details', { className: 'channel', open: shown?.key === bot.id },
-        el('summary', {}, icon('chevron'), bot.name, index === 0 && el('span', { className: 'badge on', textContent: 'First' })), editor(bot))),
+        el('summary', {}, icon('chevron'), faceOf(bot, 32), bot.name, index === 0 && el('span', { className: 'badge on', textContent: 'First' })), editor(bot))),
       el('details', { className: 'channel' }, el('summary', {}, icon('chevron'), 'Add a bot'), editor())),
   ];
 }

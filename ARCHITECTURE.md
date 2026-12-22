@@ -68,6 +68,7 @@ browser ── Caddy ── server.ts ── agent.ts ──┬── providers/
 | `src/setup.ts` | The setup questions in the terminal, then the access token and two-step sign-in. |
 | `install.sh`, `deploy/` | Installing, updating and rolling back. |
 | `web/` | The app. It installs to a phone's home screen. |
+| `web/faces.js` | The bots' faces, drawn from each bot's id, so nothing is stored or uploaded. |
 
 ## Models
 

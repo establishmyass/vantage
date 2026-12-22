@@ -265,6 +265,17 @@ export class Store {
 
   // Sessions
 
+  /** The last thing said in a chat, by either side, as one line. */
+  lastWords(sessionId: string): string {
+    const rows = this.db.prepare('SELECT body FROM messages WHERE session_id = ? ORDER BY id DESC LIMIT 12').all(sessionId) as { body: string }[];
+    for (const { body } of rows) {
+      const message = JSON.parse(body) as Message;
+      const said = message.role === 'notice' ? undefined : message.content.findLast((block) => block.type === 'text' && block.text.trim());
+      if (said?.type === 'text') return said.text.replace(/[*_`#|>]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+    }
+    return '';
+  }
+
   sessions(): Session[] {
     return (this.db.prepare(`SELECT ${SESSION_COLUMNS} FROM sessions ORDER BY updated_at DESC`).all() as SessionRow[]).map(toSession);
   }

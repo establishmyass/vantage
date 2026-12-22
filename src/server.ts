@@ -67,7 +67,7 @@ const require = createRequire(import.meta.url);
 /** Every file the browser may load. Anything not listed does not exist. */
 const FILES: Record<string, string> = {
   '/': join(WEB, 'index.html'),
-  ...Object.fromEntries(['app.js', 'theme.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'fonts/vantage-sans.woff2', 'fonts/vantage-mono.woff2']
+  ...Object.fromEntries(['app.js', 'faces.js', 'theme.js', 'style.css', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'fonts/vantage-sans.woff2', 'fonts/vantage-mono.woff2']
     .map((name) => [`/${name}`, join(WEB, name)])),
   '/vendor/marked.js': join(dirname(require.resolve('marked')), 'marked.esm.js'),
   '/vendor/purify.js': join(dirname(require.resolve('dompurify')), 'purify.es.mjs'),
@@ -622,7 +622,7 @@ export function createHttpServer({ config, store, models, agent, agents, permiss
     response.writeHead(200, { ...HEADERS, 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
     const send = (event: string, data: unknown) => response.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     const onSession = (id: string, event: AgentEvent) => { if (id === sessionId) send('session', event); };
-    const onSessions = () => send('sessions', store.sessions());
+    const onSessions = () => send('sessions', store.sessions().map((session) => ({ ...session, lastWords: store.lastWords(session.id) })));
     const onApprovals = () => send('approvals', permissions.waiting());
     const onTasks = () => send('tasks', tasks.running());
     const onAgents = () => send('agents', agents.states());
