@@ -225,6 +225,7 @@ function connect() {
     if (snapshot.partial.thinking) addDelta({ type: 'thinking', text: snapshot.partial.thinking });
     if (snapshot.partial.text) addDelta({ type: 'text', text: snapshot.partial.text });
     setRunning(snapshot.running, snapshot.since, snapshot.status);
+    renderGoal(snapshot.goal);
     $('scroller').scrollTop = $('scroller').scrollHeight;
     if (!snapshot.running) readVoiced();
   });
@@ -236,6 +237,7 @@ function connect() {
       else if (update.type === 'reset') clearLive();
       else if (update.type === 'running') setRunning(update.running, update.since);
       else if (update.type === 'status') setRunning(running, undefined, update);
+      else if (update.type === 'goal') renderGoal(update.goal);
     });
     if (update.type === 'running' && !update.running) readVoiced();
   });
@@ -565,6 +567,32 @@ function renderTasks() {
     el('button', { type: 'button', className: 'text-button', textContent: 'Stop', 'aria-label': `Stop ${task.title.slice(0, 80)}`, onclick: () => act(() => api('POST', `/tasks/${task.id}/stop`)) }))));
 }
 
+/** What the chat is working towards: one quiet line, with the requirements folded behind it. */
+function renderGoal(goal) {
+  const box = $('goal');
+  box.hidden = !goal;
+  if (!goal) return;
+  const { state, text, note, requirements } = goal;
+  const count = (wanted) => requirements.filter((item) => item.state === wanted).length;
+  box.className = `goal ${state} ${state === 'open' && count('unmet') ? 'short' : ''}`;
+  box.querySelector('b').textContent = { open: 'Goal', done: 'Goal done', dropped: 'Goal dropped' }[state];
+  box.querySelector('.what').textContent = text;
+  box.querySelector('.count').textContent = `${count('met')} of ${requirements.length} met`;
+  box.querySelector('.note').textContent = note;
+  box.querySelector('ol').replaceChildren(...requirements.map((item) => el('li', { className: item.state },
+    el('span', { className: 'state', textContent: { open: 'Open', met: 'Met', unmet: 'Not met' }[item.state] }),
+    el('span', { className: 'text', textContent: item.text }),
+    item.calls.length > 0 && el('button', { type: 'button', className: 'text-button', textContent: 'Proof', 'aria-label': `Show the proof for: ${item.text}`, onclick: () => showCalls(item.calls) }),
+    item.reason && el('p', { className: 'why', textContent: item.reason }))));
+}
+
+/** Opens tool calls in the conversation and goes to the first. */
+function showCalls(ids) {
+  const rows = ids.map((id) => $('transcript').querySelector(`[data-call="${CSS.escape(id)}"]`)).filter(Boolean);
+  rows.forEach((row) => { row.open = true; });
+  rows[0]?.scrollIntoView({ block: 'center' });
+}
+
 // Plan usage
 
 const level = (percent) => (percent >= 95 ? 'danger' : percent >= 80 ? 'high' : '');
@@ -623,6 +651,7 @@ function route() {
   $('app').classList.remove('menu-open');
   renderApprovals();
   renderTasks();
+  renderGoal(null);
   connect();
   if (matchMedia('(pointer: fine)').matches) $('input').focus();
 }
@@ -1243,7 +1272,7 @@ const PERSONAS = { amadeus: ['Amadeus', 'Sharp, curious and dry, after the AI in
 /** What each built-in plugin lets a bot do. Installed plugins and add-ons go by their own names. */
 const PLUGINS = {
   memory: 'Memory', routines: 'Routines', shell: 'Commands on the server', web: 'Web search and pages', email: 'Email', skills: 'Skills',
-  secrets: 'Passwords and keys', computer: 'Handing you the browser', notify: 'Alerts to you', delegate: 'Other models', bots: 'Other bots',
+  secrets: 'Passwords and keys', computer: 'Handing you the browser', notify: 'Alerts to you', delegate: 'Other models', bots: 'Other bots', goals: 'Goals',
 };
 /** What to say under a bot once the pane has been drawn again after a change. */
 let botNote;

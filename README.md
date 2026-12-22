@@ -6,6 +6,7 @@ A personal AI agent that runs around the clock on your own server. You talk to i
 - **One set of permissions.** Ask before you go, Approve for me, or Full access. The same rule covers the main chat and every agent it hands work to. Approve for me follows rules you write in your own words.
 - **Several bots.** Each with its own name, character, instructions, model, permissions, tools and memory. They share what they learn about you, and hand work to each other.
 - **Built for long work.** No step limit and no time limit. It survives outages, restarts and used-up plans, and it notices when it goes in circles.
+- **Done means proven.** For a job with several requirements the bot sets a goal, and the chat shows it. The goal counts as done only when tool results prove every requirement and a separate reviewer agrees. A bot that stops too early is reminded of what is left. The idea comes from [NVIDIA NOCA](https://github.com/NVIDIA/NOCA).
 - **Plan usage in view.** How much of each 5-hour, daily and weekly limit is used and how much is left, with reset times, as each plan reports them.
 - **Locked down.** Signing in takes the access token and a code from an authenticator app, or a passkey, and guessing gets slower with every miss. The installer turns on a firewall that lets in SSH and the web only.
 - **Routines.** Standing work that starts on a schedule, when a web page changes, when mail arrives, or when another service calls its address. Quiet checks cost no model call.
