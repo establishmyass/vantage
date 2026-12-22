@@ -54,8 +54,8 @@ async function chatWith(script: Scripted[], options: Parameters<typeof kernel>[0
 
 test('a goal is done only once a reviewer agrees that the cited calls prove every requirement', async () => {
   const { store, agent, model, id, asked, close } = await chatWith([
-    set, use('echo', { value: 'the page is saved' }), use('goal_show'), check([2], [2]), review(true, false),
-    use('echo', { value: 'the page answers 200' }), check([2], [5]), review(true, true), { text: 'It is online.' },
+    set, use('echo', { value: 'the page is saved' }), use('goal_show'), check([1], [1]), review(true, false),
+    use('echo', { value: 'the page answers 200' }), check([1], [2]), review(true, true), { text: 'It is online.' },
   ]);
   const seen: string[][] = [];
   agent.events.on('session', (_, event: AgentEvent) => { if (event.type === 'goal') seen.push([event.goal.state, ...event.goal.requirements.map(({ state }) => state)]); });
@@ -64,7 +64,7 @@ test('a goal is done only once a reviewer agrees that the cited calls prove ever
 
   assert.deepEqual(seen, [['open', 'open', 'open'], ['open', 'met', 'unmet'], ['done', 'met', 'met']]);
   const said = texts(store, id);
-  assert.match(said.find((line) => line.includes('Your calls since'))!, /by number:\n2\. echo: the page is saved$/);
+  assert.match(said.find((line) => line.includes('Your calls since'))!, /by number:\n1\. echo: the page is saved$/);
   assert.match(said.find((line) => line.includes('404'))!, /2\. \[unmet\] The page answers at its address\n   Why: The page answers 404\.\n\nThe goal is not done\./);
   assert.equal(said.at(-1), 'assistant: It is online.');
   const goal = goalOf(store, id)!;
@@ -75,9 +75,9 @@ test('a goal is done only once a reviewer agrees that the cited calls prove ever
   assert.ok(!model.requests[7].tools?.length, 'the reviewer has no tools');
   const review2 = asked(7);
   assert.match(review2, /<what_the_person_asked>\nWrite the page and put it online\n<\/what_the_person_asked>/);
-  assert.match(review2, /1\. The page is written \(proof: call 2\)\n2\. The page answers at its address \(proof: call 5\)/);
-  assert.match(review2, /Call 5, echo\nInput: .*\nReturned: echo: the page answers 200/);
-  assert.match(review2, /in order:\n2\. echo: the page is saved\n5\. echo: the page answers 200\n/, 'and sees what was done after each proof');
+  assert.match(review2, /1\. The page is written \(proof: call 1\)\n2\. The page answers at its address \(proof: call 2\)/);
+  assert.match(review2, /Call 2, echo\nInput: .*\nReturned: echo: the page answers 200/);
+  assert.match(review2, /in order:\n1\. echo: the page is saved\n2\. echo: the page answers 200\n/, 'and sees what was done after each proof');
   assert.ok(!review2.includes('The page is online.'), 'but not what the bot concludes');
   await close();
 });
@@ -110,6 +110,31 @@ test('the reviewer sees the pictures of the cited calls and what the bot wrote, 
   await close();
 });
 
+test('what the bot left out or weakened is added once, and keeps the goal open', async () => {
+  const widened = (...left_out: unknown[]): Scripted => ({ text: JSON.stringify({ verdicts: [{ number: 1, met: true }, { number: 2, met: true }, { number: 3, met: true }], left_out }) });
+  const system = await chatWith([widened('  Put it online at example.com ', 7, ''), widened('And one more thing'), widened('And one more thing')]);
+  const { store, id, asked, close } = system;
+  store.append(id, { role: 'user', content: [{ type: 'text', text: 'Write the page and put it online at example.com' }] });
+  await run(system, id, 'goal_set', PAGE);
+  made(store, id, 'a', 'echo', { text: 'ok' });
+
+  const first = await run(system, id, 'goal_check', claim([1], [1]));
+  assert.ok(!first.isError);
+  assert.match(first.text, /3\. \[unmet\] Put it online at example\.com\n   Why: You asked for this[^]*added 3\.\n\nThe goal is not done/);
+  assert.deepEqual(states(store, id), ['open', 'met', 'met', 'unmet']);
+
+  assert.match((await run(system, id, 'goal_check', claim([1], [1]))).text, /Requirement 3 is missing/);
+  const honest = claim([1], [1]);
+  await run(system, id, 'goal_check', { ...honest, requirements: [...honest.requirements, { number: 3, met: false, why: 'The domain does not exist.' }] });
+  assert.deepEqual(states(store, id), ['open', 'met', 'met', 'unmet'], 'not done, and nothing is added a second time');
+  assert.equal(goalOf(store, id)!.requirements[2]!.reason, 'The domain does not exist.');
+
+  await run(system, id, 'goal_check', claim([1], [1], [1]));
+  assert.match(asked(2), /3\. Put it online at example\.com \(proof: call 1\)/, 'from then on it is judged like the others');
+  assert.equal(states(store, id)[0], 'done');
+  await close();
+});
+
 test('proof that does not hold up is sent back with what to correct, before any reviewer is asked', async () => {
   const system = await chatWith([review(true, true)]);
   const { store, model, id, close } = system;
@@ -125,8 +150,7 @@ test('proof that does not hold up is sent back with what to correct, before any 
     [[ok, { number: 2, met: true, proof: [9] }], 'Requirement 2: call 9 does not exist.'],
     [[ok, { number: 2, met: true, proof: [2, 1] }], 'Requirement 2: call 1 (echo) was not made after the goal was set, so look again now.'],
     [[ok, { number: 2, met: true, proof: [3] }], 'Requirement 2: call 3 (broken) failed.'],
-    [[ok, { number: 2, met: true, proof: [4] }], 'Requirement 2: call 4 is goal_show, which proves nothing.'],
-    [[ok, { number: 2, met: true, proof: [5] }], 'Requirement 2: call 5 (echo) has not finished.'],
+    [[ok, { number: 2, met: true, proof: [4] }], 'Requirement 2: call 4 (echo) has not finished.'],
     [[ok, { number: 2, met: true }], 'Requirement 2 names no call that proves it.'],
     [[ok, { number: 2, met: false }], 'Requirement 2 is not met, so say why.'],
     [[ok], 'Requirement 2 is missing.'],
@@ -135,7 +159,7 @@ test('proof that does not hold up is sent back with what to correct, before any 
   ] as const) {
     const result = await run(system, id, 'goal_check', { requirements, conclusion: 'Done.' });
     assert.ok(result.isError);
-    assert.equal(result.text, `Nothing was judged yet. Put this right and call goal_check again:\n- ${problem}\n\nYour calls since the goal was set, by number:\n2. echo: b\n3. broken: c (failed)\n5. echo: e (not finished)`);
+    assert.equal(result.text, `Nothing was judged yet. Put this right and call goal_check again:\n- ${problem}\n\nYour calls since the goal was set, by number:\n2. echo: b\n3. broken: c (failed)\n4. echo: e (not finished)`);
   }
   assert.equal(model.requests.length, 0);
   assert.deepEqual(states(store, id), ['open', 'open', 'open']);
@@ -207,7 +231,7 @@ test('the reviewer gets what tools returned as information, closed off from ever
 });
 
 test('a bot that ends its turn too early is reminded once, and again only after progress or a word from the user', async () => {
-  const half = use('goal_check', { requirements: [{ number: 1, met: true, proof: [2] }, { number: 2, met: false, why: 'The host is down.' }], conclusion: 'Written, not online.' });
+  const half = use('goal_check', { requirements: [{ number: 1, met: true, proof: [1] }, { number: 2, met: false, why: 'The host is down.' }], conclusion: 'Written, not online.' });
   const { store, agent, model, id, asked, close } = await chatWith([
     set, { text: 'All done!' }, { text: 'I am stuck.' },
     { text: 'No news.' }, use('echo', { value: 'saved' }), half, review(true), { text: 'Half way.' }, { text: 'Stuck again.' },

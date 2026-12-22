@@ -158,7 +158,9 @@ A model that ends its turn has not shown that the job is done. So for work with 
 1. **Code checks the claim.** Every requirement is covered once. Every call named as proof is in this chat, was made after the goal was set, succeeded, and is not a goal tool. Otherwise the bot hears exactly what to correct, and no model is asked.
 2. **A reviewer judges the proof.** It is a new conversation with the chat's model, without tools. It sees the user's words, the requirements, what the named calls returned, up to 12 of their pictures, and a list of everything done from the first of them on. So proof that a later action made out of date does not count. It also sees what the bot wrote to the user, which counts only for a requirement about the answer itself, such as "a table with the prices", and the facts in it still have to agree with the calls. It does not see the bot's own conclusion. What tools returned stands between tags with a random code and is marked as information, never instructions. Only a plain yes counts. If the reviewer fails or its answer cannot be read, nothing changes, and the bot is told that nothing was checked.
 
-The bot names calls by number, counted from the chat's first call. `goal_show` lists them. Ids would not work everywhere: an agent does not see the ids Vantage keeps, and some services use the same id twice.
+The reviewer also compares the requirements with the user's own words. What the bot left out, or weakened to something like "if possible", is added as a requirement that is not met, so a goal does not look done when part of the job was not. That happens once per goal, for up to three things, so a goal cannot grow with every check.
+
+The bot names calls by number, counted from the chat's first call, without the goal tools. `goal_show` lists them. Ids would not work everywhere: an agent does not see the ids Vantage keeps, and some services use the same id twice.
 
 A bot that ends its turn while the goal is open is reminded of what is left, and carries on. That waits until nothing is pending: no question, background task, other bot or message. It happens once, and again only after another requirement was met or the user wrote, so it cannot go on forever. After Stop there is no reminder until the user writes. The reminder and the record of it are saved together, so a restart neither repeats it nor loses it.
 
@@ -195,7 +197,7 @@ The built-in plugins, beyond the loop's own tools:
 
 | Plugin | Tools | Asks first |
 |---|---|---|
-| `web` | `web_search` (Brave with a key, else Bing's results page), `web_fetch` (Readability, then Markdown) | No. They only read, and never this server or its private network |
+| `web` | `web_search` (Brave with a key, else DuckDuckGo's results page), `web_fetch` (Readability, then Markdown) | No. They only read, and never this server or its private network |
 | `email` | `email_list`, `email_read`, `email_send`, `email_update` | Sending and changing mail |
 | `skills` | `skill`, `skill_save` | No. A skill is text the bot reads, and saving one is how it learns |
 | `notify` | `notify_user` | No. It goes through the channels the user set up, at most once in two minutes per chat |
@@ -261,7 +263,7 @@ The agent does have open internet access and can use whatever you put in its wor
 - **No spending cap by default.** Set one under Settings, Permissions, or at the vendor.
 - **A folder in the workspace can change how an agent behaves.** Claude Code and others read project settings from it. Writing such a file needs permission like anything else, but in Full access nobody is asked.
 - **Text messages through Twilio only.** Other services work through the webhook.
-- **Keyless search reads Bing's results page.** It can change or turn a server away. A Brave key avoids both.
+- **Keyless search reads DuckDuckGo's results page.** It can change or turn a server away, and searches wait three seconds for each other. A Brave key avoids all of that. Bing's page was used before, until a live check showed that it gives a server unrelated results instead of turning it away.
 - **`web_fetch` checks an address before it connects.** A name that resolves to a public address and then, a moment later, to a private one gets through. The shell can reach those anyway, but asks first.
 - **Real-money trading is one setting away.** Alpaca's server places orders when asked. The `trading-with-guardrails` skill asks before each real order, but a skill is advice to the model, not a lock. Keep live trading off unless you watch it.
 - **Guessing limits are kept in memory.** A restart clears them, which only the server's owner can cause.
@@ -290,7 +292,7 @@ The agent does have open internet access and can use whatever you put in its wor
 - **A bot's tool list covers Vantage's own tools.** A subscription agent such as Claude Code brings its own, a shell among them, which the list cannot take away.
 - **A bot answers once.** If it ends its turn waiting on something Vantage does not track, such as a routine, that turn's words are its answer.
 - **Rollback restores the program, not the database.** Migrations only add, so the previous version can still read it. Keep it that way.
-- **The bot writes its goal's requirements.** The reviewer reads them against the user's words, but it judges only the ones that are there. Nobody checks one the bot left out.
+- **The bot writes its goal's requirements.** The reviewer adds what it left out, but only when some requirement is claimed to be met, only once, and only if the reviewer notices.
 - **A goal's reviewer is the chat's own model in a new conversation.** It can share that model's blind spots. Long output reaches it with the middle cut out.
 - **What a helper did shows as one call.** For `delegate` and `bot_ask`, a goal's reviewer sees the report and not the steps behind it.
 - **A reviewer that runs on a subscription agent gets no pictures.** It is told that they are missing, so work that only a picture proves needs proof in text there.
