@@ -133,11 +133,25 @@ There is no limit on steps, time or tokens unless you set one. What usually ends
 | The vendor is down, or limits the rate | Waited out, with up to five minutes between tries, for as long as it lasts. The chat shows the reason and a countdown. |
 | A connection that goes silent | Dropped after 15 minutes, and each time with twice the patience. |
 | A plan that is used up | Another model, or a wait until the reset. |
+| A bot that stops before the job is done | It is reminded once of what its goal still needs. Described under When a job is done. |
 | A model repeating itself | After the same calls with the same results three times it is told. After six, the run pauses and asks you. Repeats with something new in between do not count. |
 | An agent that crashes | Started again in the same conversation. After five crashes in a row without progress, the chat stops with the reason. |
 | A restart | Described under Crash safety. |
 
 Limits you set pause the run and ask. They do not end it.
+
+## When a job is done
+
+A model that ends its turn has not shown that the job is done. So for work with several requirements or real consequences, the bot sets a goal: one sentence, and 1 to 12 requirements in the user's own terms. Each requirement is open, met or unmet, with the reason and the calls that prove it. The goal is open, done or dropped, and a chat has one open goal at a time. The app shows it above the message box. The idea comes from [NVIDIA NOCA](https://github.com/NVIDIA/NOCA), a computer-use agent. The code and the prompts here are Vantage's own.
+
+`goal_check` has two steps. The bot cannot skip either, and only the second can make the goal done:
+
+1. **Code checks the claim.** Every requirement is covered once. Every call named as proof is in this chat, was made after the goal was set, succeeded, and is not a goal tool. Otherwise the bot hears exactly what to correct, and no model is asked.
+2. **A reviewer judges the proof.** It is a new conversation with the chat's model, without tools. It sees the user's words, the requirements, what the named calls returned, and a list of everything done from the first of them on. So proof that a later action made out of date does not count. It does not see the bot's own conclusion. What tools returned stands between tags with a random code and is marked as information, never instructions. Only a plain yes counts. If the reviewer fails or its answer cannot be read, nothing changes, and the bot is told that nothing was checked.
+
+The bot names calls by number, counted from the chat's first call. `goal_show` lists them. Ids would not work everywhere: an agent does not see the ids Vantage keeps, and some services use the same id twice.
+
+A bot that ends its turn while the goal is open is reminded of what is left, and carries on. That waits until nothing is pending: no question, background task, other bot or message. It happens once, and again only after another requirement was met or the user wrote, so it cannot go on forever. After Stop there is no reminder until the user writes. The reminder and the record of it are saved together, so a restart neither repeats it nor loses it.
 
 ## Append-only history
 
@@ -161,7 +175,7 @@ Memory grows in two ways. The model saves notes while it works. Five minutes aft
 
 ## Plugins
 
-A plugin is a folder in `/data/plugins` (yours) or `/app/extensions` (part of an image built on top of this one) with an `index.ts` that default-exports `{ name, setup }`. `setup` receives the store, the models, the agent, the permissions, the background tasks, and functions to add tools, add background to messages, and run work on a timer. A plugin that fails to load is shown in Settings and does not stop the others.
+A plugin is a folder in `/data/plugins` (yours) or `/app/extensions` (part of an image built on top of this one) with an `index.ts` that default-exports `{ name, setup }`. `setup` receives the store, the models, the agent, the permissions, the background tasks, and functions to add tools, add background to messages, have a chat carry on when its turn ends (`onTurnEnd`), and run work on a timer. A plugin that fails to load is shown in Settings and does not stop the others.
 
 Plugins run inside the kernel with full access. That is why the agent cannot write to that folder: it drafts a plugin in its workspace, and you install it. [MCP](https://modelcontextprotocol.io) servers are the sandboxed way to add tools.
 
@@ -176,6 +190,7 @@ The built-in plugins, beyond the loop's own tools:
 | `skills` | `skill`, `skill_save` | No. A skill is text the bot reads, and saving one is how it learns |
 | `notify` | `notify_user` | No. It goes through the channels the user set up, at most once in two minutes per chat |
 | `routines` | `routine_create`, `routine_list`, `routine_update`, `routine_delete` | No. A routine only puts a prompt in the chat it belongs to, or starts a workflow, and each run asks like any other |
+| `goals` | `goal_set`, `goal_show`, `goal_check`, `goal_drop` | No. They only touch the chat's own goal |
 | `workflows` | `workflow_save`, `workflow_list`, `workflow_run` | Each step asks for itself, like any call |
 | `secrets` | `secret_request`, `secret_list` | No. A request shows a masked field, and the bot learns only that it was saved |
 | `computer` | `browser_handoff` | No. It gives the browser to the user and waits |
@@ -250,6 +265,11 @@ The agent does have open internet access and can use whatever you put in its wor
 - **A bot's tool list covers Vantage's own tools.** A subscription agent such as Claude Code brings its own, a shell among them, which the list cannot take away.
 - **A bot answers once.** If it ends its turn waiting on something Vantage does not track, such as a routine, that turn's words are its answer.
 - **Rollback restores the program, not the database.** Migrations only add, so the previous version can still read it. Keep it that way.
+- **The bot writes its goal's requirements.** The reviewer reads them against the user's words, but it judges only the ones that are there. Nobody checks one the bot left out.
+- **A goal's reviewer is the chat's own model in a new conversation.** It can share that model's blind spots. Long output reaches it with the middle cut out.
+- **What a helper did shows as one call.** For `delegate` and `bot_ask`, a goal's reviewer sees the report and not the steps behind it.
+- **Each goal check costs a model call.** Only a step limit you set keeps a bot from asking again and again.
+- **Chat apps do not show the goal.** In Telegram, Slack and Discord you see only what the bot says about it.
 - **Workflow parameters are text.** A number or a true/false in a step stays as it was saved.
 - **A routine's workflow does not see what started it.** A changed page, new mail or a webhook's body reach prompt routines only.
 - **In Approve for me, the model checks each workflow step that needs permission**, so such a run is not free.

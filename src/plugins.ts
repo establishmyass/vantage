@@ -25,6 +25,8 @@ export interface PluginContext {
   setTools(tools: Tool[]): void;
   /** Adds background to each user message before the model sees it. Runs inside a transaction, so keep it quick. */
   onUserMessage(contribute: (sessionId: string, text: string) => ContextBlock | undefined): void;
+  /** Runs when a chat's model has ended its turn by itself and nothing waits for it. Put something in the chat's inbox to have it carry on. */
+  onTurnEnd(look: (sessionId: string) => void): void;
   /** Runs `work` repeatedly. A slow run delays the next one, so runs never overlap. */
   every(ms: number, work: () => void | Promise<void>): void;
   onClose(cleanup: () => void | Promise<void>): void;
@@ -65,6 +67,7 @@ export class PluginHost {
   #loaded = new Map<string, Loaded>();
   #validators = new WeakMap<Tool, ValidateFunction | undefined>();
   #contributors: ((sessionId: string, text: string) => ContextBlock | undefined)[] = [];
+  #turnEnds: ((sessionId: string) => void)[] = [];
   #guards: ((call: ToolCall, context: ToolContext) => Promise<string | undefined>)[] = [];
   #timers = new Set<NodeJS.Timeout>();
   #cleanups: (() => void | Promise<void>)[] = [];
@@ -86,6 +89,7 @@ export class PluginHost {
         ...services,
         setTools: (tools) => this.#setTools(entry, tools),
         onUserMessage: (contribute) => this.#contributors.push(contribute),
+        onTurnEnd: (look) => this.#turnEnds.push(look),
         every: (ms, work) => this.#every(entry.name, ms, work),
         onClose: (cleanup) => this.#cleanups.push(cleanup),
         guard: (check) => this.#guards.push(check),
@@ -168,6 +172,16 @@ export class PluginHost {
         return [];
       }
     });
+  }
+
+  turnEnded(sessionId: string): void {
+    for (const look of this.#turnEnds) {
+      try {
+        look(sessionId);
+      } catch (error) {
+        log('error', 'plugin.turn_end_failed', { session: sessionId, error: errorText(error) });
+      }
+    }
   }
 
   /** Never throws: whatever goes wrong becomes a result the model can read and react to. */

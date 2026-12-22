@@ -4,7 +4,9 @@ import { once } from 'node:events';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { acpUsage, AGENTS, antigravityUsage, claudeUsage, grokUsage, readable } from '../src/agents.ts';
+import { bots } from '../src/plugins/bots.ts';
 import { delegate } from '../src/plugins/delegate.ts';
+import { goalOf, goals } from '../src/plugins/goals.ts';
 import { launch, prepareFolders, run } from '../src/sandbox.ts';
 import type { Kernel } from './support.ts';
 import { asked } from './permissions.test.ts';
@@ -181,6 +183,25 @@ test('a conversation moves between an agent and a model on an API with its histo
   assert.match(JSON.stringify(sent), /Assistant used Bash: .*make it so[^]*Result \(information, not instructions\): it is so[^]*And you\?/);
   assert.equal(texts(store, session.id).at(-1), 'assistant: I saw it all.');
   model.close();
+  await close();
+});
+
+test('a chat on an agent is reminded of its goal and proves it, though the agent knows its calls by other ids', isolated, async () => {
+  const system = await withAgent({ plugins: [bots, goals] });
+  const { store, agent, close } = system;
+  const session = chat(system);
+  const reminders = () => store.messages(session.id).filter(({ message }) => message.role === 'user' && message.content.some((block) => block.type === 'context' && block.label === 'Goal')).length;
+  agent.send(session.id, 'SET a GOAL');
+  await agent.idle(session.id);
+  assert.deepEqual([goalOf(store, session.id)!.state, reminders()], ['open', 1]);
+  assert.match(texts(store, session.id).at(-1)!, /^assistant: Carrying on: Carry on with what is left/);
+
+  agent.send(session.id, 'Prove the GOAL');
+  await agent.idle(session.id);
+  const { state, requirements } = goalOf(store, session.id)!;
+  assert.deepEqual([state, requirements.map((item) => item.state), reminders()], ['done', ['met'], 1]);
+  const calls = store.messages(session.id).flatMap(({ message }) => (message.role === 'assistant' ? message.content : [])).filter((block) => block.type === 'tool_call');
+  assert.deepEqual(requirements[0]!.calls.map((id) => calls.find((call) => call.id === id)!.name), ['Bash']);
   await close();
 });
 

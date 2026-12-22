@@ -84,9 +84,13 @@ export function localTime(store: Store, date = new Date()): string {
 const textOf = (message: AssistantMessage) => message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n');
 
 /** The JSON object in a reply that may have words or a code fence around it. */
-function readJson(text: string): Record<string, unknown> {
+export function readJson(text: string): Record<string, unknown> {
   return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
 }
+
+/** What was asked for, by the user or through a routine or another bot. Never what a tool, a page or a file said. */
+export const wordsOfUser = (messages: Message[]): string[] => messages.flatMap((message) => (message.role === 'user' ? message.content : []))
+  .flatMap((block) => (block.type === 'text' || (block.type === 'context' && (block.label === 'Routine' || block.label === 'Asked by a bot')) ? [block.text] : []));
 
 export const pictureNote = (image: ImageBlock): string => `The user attached a picture. It is in the workspace at ${image.path}.`;
 
@@ -237,7 +241,11 @@ export class Agent {
         signal.throwIfAborted();
         let session = this.#store.session(sessionId);
         if (!session) return;
-        if (!owed && !this.#store.inbox(sessionId).length && this.#history(sessionId).at(-1)?.role !== 'user') break;
+        if (!owed && !this.#store.inbox(sessionId).length && this.#history(sessionId).at(-1)?.role !== 'user') {
+          // A plugin may have a reason to carry on, such as a goal that is still open.
+          this.#plugins.turnEnded(sessionId);
+          if (!this.#store.inbox(sessionId).length) break;
+        }
         if (!(await this.#checkIn(sessionId, run))) break;
         try {
           if (session.auto && !session.connectionId) session = await this.#route(session, signal);
@@ -553,8 +561,7 @@ export class Agent {
 
   async #review(action: Action): Promise<{ allow: boolean; reason: string }> {
     const session = this.#store.session(action.sessionId)!;
-    const asked = this.#history(session.id).flatMap((message) => (message.role === 'user' ? message.content : []))
-      .flatMap((block) => (block.type === 'text' || (block.type === 'context' && (block.label === 'Routine' || block.label === 'Asked by a bot')) ? [block.text] : []));
+    const asked = wordsOfUser(this.#history(session.id));
     const { allow, ask } = this.#permissions.rules();
     const list = (title: string, rules: string[]) => (rules.length ? [`${title}:`, ...rules.map((rule) => `- ${rule}`)] : []);
     const rules = [...list('Allow without asking', allow), ...list('Always ask first', ask)].join('\n');
