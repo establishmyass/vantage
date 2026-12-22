@@ -290,7 +290,7 @@ export class Store {
     for (const { body } of rows) {
       const message = JSON.parse(body) as Message;
       const said = message.role === 'notice' ? undefined : message.content.findLast((block) => block.type === 'text' && block.text.trim());
-      if (said?.type === 'text') return said.text.replace(/[*_`#|>]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
+      if (said?.type === 'text') return said.text.replace(/[*`#|>]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 120);
     }
     return '';
   }

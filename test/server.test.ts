@@ -234,10 +234,10 @@ test('a chat shows the last thing said in it as one plain line', () => {
   assert.equal(store.lastWords(id), '');
   store.append(id, { role: 'user', content: [{ type: 'text', text: 'Check the\n\nbackups' }] });
   assert.equal(store.lastWords(id), 'Check the backups');
-  store.append(id, { role: 'assistant', content: [{ type: 'text', text: '**All 3** ran.' }], native: { connectionId: connection.id, content: [] } });
+  store.append(id, { role: 'assistant', content: [{ type: 'text', text: '**All 3** ran, see my_log.txt.' }], native: { connectionId: connection.id, content: [] } });
   store.append(id, { role: 'user', content: [{ type: 'tool_result', callId: 'a', text: 'ok', isError: false }] });
   store.append(id, { role: 'notice', kind: 'error', text: 'The model is away.' });
-  assert.equal(store.lastWords(id), 'All 3 ran.', 'results and notices are not what anyone said');
+  assert.equal(store.lastWords(id), 'All 3 ran, see my_log.txt.', 'results and notices are not what anyone said');
   store.db.close();
 });
 

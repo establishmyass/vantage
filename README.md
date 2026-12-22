@@ -34,7 +34,7 @@ It asks for the domain, builds the image, gets a certificate through [Caddy](htt
 
 Once signed in, add a passkey under Settings, Account, and sign in with your fingerprint, face or screen lock from then on. Adding one asks for a code from the authenticator app.
 
-To sign in with the access token alone, install with `VANTAGE_2FA=off`, or turn two-step sign-in off later with the command under [Run it](#run-it). Anyone who gets the token then gets in, so turn it back on when you can.
+To sign in with the access token alone, set `VANTAGE_2FA=off` for the first install, or turn two-step sign-in off later with the command under [Run it](#run-it). Anyone who gets the token then gets in, so turn it back on when you can.
 
 It also sets up the server: a firewall that lets in SSH, HTTP and HTTPS only, automatic security updates, and kernel settings that ignore redirects and source routing. Rules you already had stay, and it lists them. SSH is left as it is. If it takes passwords, the installer says so, and the firewall turns away an address that keeps trying. Set `VANTAGE_FIREWALL=off` if you manage the firewall yourself.
 
@@ -201,7 +201,7 @@ Ask the bot to run one, have a routine run one ("run the backup workflow every n
 
 ## Bots
 
-Under Settings, Bots. Each bot has its own name, personality, standing instructions, model for new chats, permissions and tools, and keeps its own facts and lessons. What one of them learns about you, all of them know. Pick the bot next to the message box when you start a chat. Telegram, Slack and Discord talk to the first bot.
+Under Settings, Bots. Each bot has its own name, personality, standing instructions, model for new chats, permissions and tools, and keeps its own facts and lessons. What one of them learns about you, all of them know. To start a chat with one, tap its face in the sidebar or pick it under the message box. Telegram, Slack and Discord talk to the first bot.
 
 A bot hands a task to another with `bot_ask`. The other bot works on it in a chat of its own, which you can open and follow, and its answer wakes the chat that asked. A task passes from bot to bot three times at most, one chat asks other bots ten times an hour at most, and the chat a task lands in never has more freedom than the one that asked.
 

@@ -10,7 +10,7 @@
 #   VANTAGE_SOURCE   a folder with the source, in place of a download
 #   VANTAGE_IMAGE    a saved image to use, in place of building one here
 #   VANTAGE_FIREWALL "off" to leave the firewall alone, if you run your own
-#   VANTAGE_2FA      "off" to sign in with the access token alone, without a code from an authenticator app
+#   VANTAGE_2FA      "off" on the first install to sign in with the access token alone, without a code from an app
 set -euo pipefail
 
 say() { printf '\033[1m%s\033[0m\n' "$*"; }
@@ -149,7 +149,8 @@ WRAPPER
   # Last, so the access token and the two-step sign-in are what stays on the screen.
   local setup=(node src/setup.ts --credentials)
   if [ -n "$first" ] && [ -n "$tty" ]; then setup=(node src/setup.ts); fi
-  if [ "${VANTAGE_2FA:-on}" = off ]; then as-vantage podman exec vantage node src/setup.ts --no-2fa >/dev/null; fi
+  # On an update the owner's own choice stands.
+  if [ -n "$first" ] && [ "${VANTAGE_2FA:-on}" = off ]; then as-vantage podman exec vantage node src/setup.ts --no-2fa >/dev/null; fi
   if [ -n "$tty" ]; then as-vantage podman exec -it vantage "${setup[@]}" <$tty >$tty
   else as-vantage podman exec vantage "${setup[@]}"
   fi || echo 'The setup did not finish. To go on: as-vantage podman exec -it vantage node src/setup.ts'
