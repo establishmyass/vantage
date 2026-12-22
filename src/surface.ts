@@ -247,7 +247,7 @@ export function surface<C extends ChatChannel>(notifier: Notifier, origin: strin
           return { text: option, id };
         });
         if (origin) buttons.push({ text: 'Open in Vantage', url: `${origin}/#/c/${approval.sessionId}` });
-        const text = [`${approval.source} ${verb}: ${approval.title}`, approval.detail.slice(0, 3000), approval.reason,
+        const text = [`${approval.source} ${verb}: ${approval.title}`, approval.detail.slice(0, 3000), approval.detail.length > 3000 && `This is cut here. Read the other ${approval.detail.length - 3000} characters in Vantage before you answer.`, approval.reason,
           approval.kind === 'question' ? 'Tap an answer, or reply to this message with your own.' : '',
           approval.kind === 'secret' ? 'Enter it in Vantage, never here.' : ''].filter(Boolean).join('\n\n');
         void adapter.card(text, buttons)
