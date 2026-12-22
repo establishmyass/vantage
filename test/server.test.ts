@@ -100,7 +100,7 @@ test('the whole program: sign-in, chat over the event stream, kill, restart, res
   const page = await app.call('GET', '/');
   assert.match(page.body, /<title>Vantage/);
   assert.match(page.headers.get('content-security-policy')!, /default-src 'none'/);
-  for (const path of ['/app.js', '/style.css', '/vendor/marked.js', '/vendor/purify.js', '/icon-192.png', '/manifest.webmanifest']) {
+  for (const path of ['/app.js', '/faces.js', '/style.css', '/vendor/marked.js', '/vendor/purify.js', '/icon-192.png', '/manifest.webmanifest']) {
     assert.equal((await app.call('GET', path)).status, 200, path);
   }
   for (const path of ['/../package.json', '/src/main.ts', '/vendor/../app.js/x', '/api/state', '/api/mcp', '/api/events', '/api/browser', '/api/browser/stream']) {
@@ -214,6 +214,20 @@ test('signing in takes the token and a code, guessing slows down, and alerts go 
   assert.equal(await app.stop('SIGTERM'), 0);
   receiver.close();
   model.close();
+});
+
+test('a chat shows the last thing said in it as one plain line', () => {
+  const store = openStore();
+  const connection = store.addConnection({ label: 'x', protocol: 'chat', baseUrl: 'http://x', auth: 'key', contextLimit: 1 }, API_KEY);
+  const { id } = store.createSession(connection.id, 'm');
+  assert.equal(store.lastWords(id), '');
+  store.append(id, { role: 'user', content: [{ type: 'text', text: 'Check the\n\nbackups' }] });
+  assert.equal(store.lastWords(id), 'Check the backups');
+  store.append(id, { role: 'assistant', content: [{ type: 'text', text: '**All 3** ran.' }], native: { connectionId: connection.id, content: [] } });
+  store.append(id, { role: 'user', content: [{ type: 'tool_result', callId: 'a', text: 'ok', isError: false }] });
+  store.append(id, { role: 'notice', kind: 'error', text: 'The model is away.' });
+  assert.equal(store.lastWords(id), 'All 3 ran.', 'results and notices are not what anyone said');
+  store.db.close();
 });
 
 test('two-step sign-in can be turned off on the server, and on again', { timeout: 60_000 }, async () => {
