@@ -34,11 +34,27 @@ Last updated 2026-12-22. The design and its reasons are in [ARCHITECTURE.md](ARC
 | Workflows: a chore saved once runs again step by step without a model | Built. Tested with a scripted model only |
 | Several bots, each with its own character, model, permissions, tools and memory, that hand work to each other | Built. Tested with scripted models only |
 | Passkeys as a second way to sign in | Built. Tested with a software authenticator and Chromium's virtual one |
-| Sight of the shared browser: pictures, and mouse and keyboard tied to the picture they were decided on | Built. Tested against real Chromium in the production image, with scripted models only |
-| Goals: done only when tool results prove every requirement and a separate reviewer agrees | Built. Tested with scripted models only |
+| Sight of the shared browser: pictures, and mouse and keyboard tied to the picture they were decided on | Built. Tested against real Chromium in the production image, and live with a real model |
+| Goals: done only when tool results prove every requirement and a separate reviewer agrees | Built and tested, and live with a real model |
 | Two-step sign-in can be turned off, and on again, by a command on the server | Built and tested |
 
-152 tests run in a container with the same privileges as production, with the real Chromium.
+156 tests run in a container with the same privileges as production, with the real Chromium.
+
+## Checked with a real model
+
+On 2026-12-22, on a live server through the web app, with `deepseek-flash`:
+
+- **By sight.** It filled in and sent a public form, also after the browser was taken from it halfway and handed back. It found a train on a rail company's own site.
+- **Goals.** Work done by sight passed. A goal with an impossible part ended as not done, with 2 of 4 requirements met.
+- **Files, routines, memory, Stop.** It added up an uploaded table, named the faults planted in it, and gave a file to download. A routine ran once at its time. A preference from one chat was used in another. Stop worked while it was thinking.
+
+Found this way and fixed:
+
+- The reviewer could not see pictures or the answer, so it refused correct work.
+- The bot could soften an impossible requirement, and the goal then counted as done.
+- Bing's page gave the server unrelated results. Search now reads DuckDuckGo's.
+- On a page that needs JavaScript, the bot took the site's scripts apart and used a key it found there. It now opens the page in the browser. The same kind of question went from 69 tool calls to 20, one run each.
+- The bot turned "use the browser for this, not curl" into a lasting rule about the user. In three such situations, ten runs each, the old rules saved a false preference in 18 of 30 runs and the new ones in none. Real preferences were saved every time with both.
 
 ## Checked on a live server
 
@@ -110,11 +126,12 @@ Earlier, with the first version: a server reboot, a frozen process, and a backup
 - **Safari and real phones.**
 - **The real APIs of Telegram, Slack and Discord, real sign-ins to Linear, Notion, Sentry, Vercel or Supabase, a real speech service, and a real CAPTCHA service.** Each was tested against a stand-in that follows the published protocol. A real CAPTCHA on a real site was never solved.
 - **Passkeys on a real phone or security key.** Only a software authenticator and Chromium's virtual one were used.
-- **Whatever a real model has to decide.** No model was used in the last two rounds, at the user's request. How well one aims a click from a picture, writes a goal's requirements or judges their proof is unknown. Whether a real model follows the rules for Approve for me, saves a useful workflow, hands work to another bot well, or calls the CAPTCHA tool at the right time is untested. The tests check the plumbing with scripted models.
+- **Some of what a real model has to decide.** Whether one follows the rules for Approve for me, saves a useful workflow, or hands work to another bot well is untested. The tests check the plumbing with scripted models. Only one model, `deepseek-flash`, has been tried on the rest.
 - **Pictures with the vendors' own services.** The formats were checked against stand-ins only.
 
 ## Known limits
 
+- **Search without a key is not dependable.** After a burst of test searches, DuckDuckGo turned the live server away for at least an hour, and no search by the bot has succeeded there since the change. Requests at a slow pace worked before that. A Brave Search key avoids it.
 - **An alert that a page opens by itself, some time after an action.** Without the browser add-on, the bot cannot see or clear it, and the live view stands still. Take control and open another address. With the add-on on, the bot clears it.
 - **Sight compares the row of a target, not the whole page.** See Sight in ARCHITECTURE.md.
 
